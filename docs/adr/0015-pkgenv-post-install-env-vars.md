@@ -1,5 +1,7 @@
 # `pkgenv/`: per-package post-install env vars
 
+> **Superseded by ADR-0018:** runtime remapping replaces `pkgenv/`. Both `pkgenv/` and `lapt rewrap` are removed when remapping ships. On hosts with neither bwrap nor proot, lapt warns about flagged packages instead.
+
 Supersedes ADR-0014's "out of scope" note, which explicitly named this
 exact idea (a `git`-style `GIT_EXEC_PATH` hint) and deferred it as "a
 separate, unrelated idea." This ADR reopens and resolves it.

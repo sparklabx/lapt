@@ -54,3 +54,15 @@ installed under the old `$HOME/.local/share/lapt` layout has already-exposed
 `bin`/`man` symlinks sitting in `$HOME/.local`. There is no migration path:
 per the user's own call when this was decided, existing packages are removed
 and pruned by hand and reinstalled fresh under the new layout.
+
+## Revision (rework, 2026-12)
+
+Exposure stays in `$LAPT_HOME`, but four details change.
+
+**`PATH` is appended, not prepended.** `$LAPT_HOME/env` adds `$LAPT_HOME/bin` at the end of `PATH`, so host commands win. `install` and `list` warn when a lapt-exposed command is shadowed by a host command of the same name.
+
+**The `MANPATH` line is dropped.** man-db derives `../share/man` from every `PATH` entry, and has done so since at least 2.5.4. Setting `MANPATH` replaces that derivation instead of adding to it. `$LAPT_HOME/env` therefore contains only the `PATH` line. After install and remove, lapt runs `mandb -uq` (ADR-0020). That command writes `index.db` and `cat*/` into `$LAPT_HOME/share/man`, and the exposure code must ignore those files.
+
+**bash completions are exposed again**, into `~/.local/share/bash-completion/completions`. This reverses the drop above for one category. bash-completion only looks up completions relative to `PATH` from 2.12 onwards: Debian 13 has 2.12, while Ubuntu 24.04 and Debian 12 ship 2.11. Completion symlinks are recorded in `.lapt/exposed` like the others, and lapt refuses to overwrite a file there that it does not own.
+
+**Libraries are never exposed globally.** They are reachable only through wrappers and `lapt vendor`. Desktop files and icons stay unexposed, and remain deferred.

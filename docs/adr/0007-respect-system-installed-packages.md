@@ -1,5 +1,7 @@
 # Respect system-installed packages
 
+> **Revised by ADR-0019:** the name-only check below now also requires the installed version to meet every declared constraint in the closure. The rest of this ADR still holds.
+
 `assemble` currently bundles every closure member unconditionally, even
 when the host already has a working, correctly-versioned copy via its own
 system package manager (a very common case — `libc6` and friends are
