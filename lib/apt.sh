@@ -11,11 +11,38 @@ lapt::fetch_deb() {
 
 lapt::extract_deb() { dpkg -x "$1" "$2"; }
 
+# name -> newline-separated "op version" constraints the closure places on it
+declare -gA LAPT_CONSTRAINTS=()
+# set by is_system_satisfied when an installed package fails a constraint
+LAPT_UNMET=""
+
+# lapt::collect_constraints <top-pkg> < closure groups (one per line, a|b = OR)
+# One apt-cache show for all members, parsed with POSIX awk (mawk-safe).
+lapt::collect_constraints() {
+  LAPT_CONSTRAINTS=()
+  local -a names; mapfile -t names < <(tr '|' '\n' | grep -v '^$')
+  local dep op ver
+  while read -r dep op ver; do
+    LAPT_CONSTRAINTS[$dep]+="${LAPT_CONSTRAINTS[$dep]:+$'\n'}$op $ver"
+  done < <(apt-cache show "$1" "${names[@]}" 2>/dev/null | awk '
+    # shortcut: first stanza per package, not matched to the candidate; wrong for pinned versions
+    /^Package: / { skip = seen[$2]++ }
+    !skip && /^(Pre-)?Depends: / {
+      sub(/^[^:]+: /, ""); n = split($0, deps, /[,|]/)
+      for (i = 1; i <= n; i++) {
+        if (deps[i] !~ /\(/) continue
+        gsub(/[()]/, " ", deps[i]); split(deps[i], f, " "); sub(/:.*/, "", f[1])
+        print f[1], f[2], f[3]  # name op version
+      }
+    }')
+}
+
 lapt::is_system_satisfied() {
   local group=$1
   local -a names
   IFS='|' read -r -a names <<<"$group"
-  local name status installed line
+  LAPT_UNMET=""
+  local name status installed line op ver ok
   for name in "${names[@]}"; do
     status=$(dpkg -s "$name" 2>/dev/null) || continue
     installed=""
@@ -27,6 +54,12 @@ lapt::is_system_satisfied() {
       esac
     done <<<"$status"
     [[ -n $installed ]] || continue
+    ok=1
+    while read -r op ver; do
+      [[ -z $op ]] && continue
+      dpkg --compare-versions "$installed" "$op" "$ver" || { ok=0; LAPT_UNMET="$installed $op $ver"; break; }
+    done <<<"${LAPT_CONSTRAINTS[$name]:-}"
+    (( ok )) || continue
     printf '%s %s\n' "$name" "$installed"
     return 0
   done

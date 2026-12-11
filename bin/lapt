@@ -70,12 +70,18 @@ _install_one() {
   local closure
   closure=$(lapt::closure "$pkg")
 
+  lapt::collect_constraints "$pkg" <<<"$closure"
+
   local -a specs=("$pkg"$'\t'"$version"$'\t'"$pkg")
   local group
   while IFS= read -r group; do
     [[ -z $group ]] && continue
     if lapt::is_system_satisfied "$group" >/dev/null; then
       continue
+    fi
+    if [[ $group == libc6 && -n $LAPT_UNMET ]]; then
+      lapt::warn "installed libc6 ($LAPT_UNMET) fails a constraint in $pkg's dependencies; a private libc cannot be bundled"
+      return 1
     fi
     local pick name dep_version
     pick=$(lapt::pick_candidate "$group") || { lapt::warn "no apt candidate for $group"; return 1; }
