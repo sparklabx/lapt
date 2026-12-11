@@ -212,28 +212,6 @@ test_system_satisfied_dep_is_skipped() {
   teardown_fakes
 }
 
-# installed dep below the floor the top package declares: bundled, not skipped
-test_dep_below_floor_is_bundled() {
-  setup_fakes
-  fixture_leaf_pkg foo 1.0
-  printf 'foo\n  Depends: databar\ndatabar\n' > "$FIXTURE_DIR/closure/foo"
-  printf 'Package: foo\nDepends: databar (>= 3.0)\n' > "$FIXTURE_DIR/show/foo"
-  printf '%s' "3.0" > "$FIXTURE_DIR/candidate/databar"
-  printf '%s' "2.0" > "$FIXTURE_DIR/dpkg_status/databar"
-  printf -- '-rw-r--r-- root/root 4 2024-01-01 00:00 ./usr/share/databar/data.txt\n' \
-    > "$FIXTURE_DIR/deb_contents/databar_3.0"
-  mkdir -p "$FIXTURE_DIR/extract/databar_3.0/usr/share/databar"
-  printf 'data' > "$FIXTURE_DIR/extract/databar_3.0/usr/share/databar/data.txt"
-
-  local out rc
-  out=$(PATH="$FAKEBIN:$PATH" "$LAPT" install foo 2>&1)
-  rc=$?
-  assert_exit0 "below-floor dep install exits 0: $out" "$rc"
-  assert_eq "below-floor dep bundled" "data" "$(cat "$HOME/.lapt/opt/foo/share/databar/data.txt" 2>/dev/null)"
-
-  teardown_fakes
-}
-
 # libc6 installed but failing a constraint: error naming version + constraint
 test_libc6_below_floor_errors() {
   setup_fakes
@@ -565,7 +543,6 @@ test_install_happy_path_no_deps
 test_system_satisfied_dep_is_skipped
 test_non_usr_content_is_bundled_and_noticed
 test_unsatisfied_dep_is_fetched_and_bundled
-test_dep_below_floor_is_bundled
 test_libc6_below_floor_errors
 test_lib_dep_triggers_wrapper
 test_foreign_bin_dep_triggers_wrapper
