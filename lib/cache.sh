@@ -1,3 +1,5 @@
+. "$(dirname "${BASH_SOURCE[0]}")/apt.sh"
+
 lapt::cache_entry_path() {
   local name=$1 version=$2
   echo "$LAPT_HOME/cache/${name}_${version}"
@@ -15,8 +17,7 @@ lapt::cache_ensure() {
 
   local scratch; scratch=$(mktemp -d)
   echo "lapt: fetching ${name} ${version}..." >&2
-  if ! (cd "$scratch" && apt-get download "${name}=${version}"); then
-    echo "lapt: error: apt-get download failed for $name=$version" >&2
+  if ! lapt::fetch_deb "$name" "$version" "$scratch"; then
     rm -rf "$scratch"
     return 1
   fi
@@ -26,7 +27,7 @@ lapt::cache_ensure() {
   parent=$(dirname "$entry")
   mkdir -p "$parent"
   tmp=$(mktemp -d "$parent/.tmp.XXXXXX")
-  dpkg -x "$debfile" "$tmp"
+  lapt::extract_deb "$debfile" "$tmp"
   mv "$tmp" "$entry"
   rm -rf "$scratch"
 }
