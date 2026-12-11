@@ -36,13 +36,10 @@ test_init_writes_env() {
   esac
 
   local other_home; other_home=$(mktemp -d)
-  local path_out manpath_out
+  local path_out
   path_out=$(HOME="$other_home" PATH="/usr/bin" bash -c '. "$1"; echo "$PATH"' _ "$lapt_home/env")
-  manpath_out=$(HOME="$other_home" MANPATH="" bash -c '. "$1"; echo "$MANPATH"' _ "$lapt_home/env")
-  assert_eq "PATH prepended relative to sourcing shell's own \$HOME" \
-    "$other_home/.lapt/bin:/usr/bin" "$path_out"
-  assert_eq "MANPATH prepended relative to sourcing shell's own \$HOME" \
-    "$other_home/.lapt/share/man::" "$manpath_out"
+  assert_eq "PATH appended relative to sourcing shell's own \$HOME" \
+    "/usr/bin:$other_home/.lapt/bin" "$path_out"
 
   rm -rf "$HOME" "$other_home"; unset HOME
 }
@@ -55,11 +52,9 @@ test_init_resourcing_env_is_idempotent() {
   "$LAPT" init >/dev/null 2>&1
   local lapt_home="$HOME/.lapt"
 
-  local path_out manpath_out
+  local path_out
   path_out=$(PATH="/usr/bin" bash -c '. "$1"; . "$1"; echo "$PATH"' _ "$lapt_home/env")
-  manpath_out=$(MANPATH="" bash -c '. "$1"; . "$1"; echo "$MANPATH"' _ "$lapt_home/env")
-  assert_eq "PATH entry not duplicated on re-source" "$lapt_home/bin:/usr/bin" "$path_out"
-  assert_eq "MANPATH entry not duplicated on re-source" "$lapt_home/share/man::" "$manpath_out"
+  assert_eq "PATH entry not duplicated on re-source" "/usr/bin:$lapt_home/bin" "$path_out"
 
   rm -rf "$HOME"; unset HOME
 }

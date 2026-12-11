@@ -189,6 +189,24 @@ test_install_happy_path_no_deps() {
   teardown_fakes
 }
 
+# after install, man index is refreshed for the exposed man dir (explicit path)
+test_install_runs_mandb() {
+  setup_fakes
+  fixture_leaf_pkg foo 1.0
+  printf -- '-rw-r--r-- root/root 4 2024-01-01 00:00 ./usr/share/man/man1/foo.1\n' \
+    >> "$FIXTURE_DIR/deb_contents/foo_1.0"
+  mkdir -p "$FIXTURE_DIR/extract/foo_1.0/usr/share/man/man1"
+  : > "$FIXTURE_DIR/extract/foo_1.0/usr/share/man/man1/foo.1"
+  printf '#!/bin/sh\necho "$@" > "$HOME/mandb.args"\n' > "$FAKEBIN/mandb"
+  chmod +x "$FAKEBIN/mandb"
+
+  PATH="$FAKEBIN:$PATH" "$LAPT" install foo >/dev/null 2>&1
+  assert_eq "mandb called with explicit man dir" "-uq $HOME/.lapt/share/man" \
+    "$(cat "$HOME/mandb.args" 2>/dev/null)"
+
+  teardown_fakes
+}
+
 # non-top-level dep already system-satisfied: skipped entirely (not fetched,
 # not bundled into opt/)
 test_system_satisfied_dep_is_skipped() {
@@ -540,6 +558,7 @@ test_already_installed_is_noop
 test_system_installed_is_noop
 test_library_only_install_succeeds_and_rewrites_pc
 test_install_happy_path_no_deps
+test_install_runs_mandb
 test_system_satisfied_dep_is_skipped
 test_non_usr_content_is_bundled_and_noticed
 test_unsatisfied_dep_is_fetched_and_bundled

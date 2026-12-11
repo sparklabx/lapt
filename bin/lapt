@@ -11,9 +11,8 @@ ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 lapt::die() { echo "lapt: $*" >&2; exit 1; }
 lapt::warn() { echo "lapt: $*" >&2; }
 
-# Shared by cmd_init's env file and cmd_vendor's printed script: a
-# dedup-guarded prepend, so re-sourcing (a nested shell, or a persisted
-# vendor script) doesn't keep growing the same var unbounded.
+# Emitted into cmd_vendor's printed script: a dedup-guarded prepend, so
+# re-sourcing a persisted vendor script doesn't keep growing the same var.
 _lapt_pathadd_def() {
   cat <<'EOF'
 _lapt_pathadd() {
@@ -124,6 +123,7 @@ _install_one() {
   # removable package, just not fully exposed to $PATH/man yet.
   printf '%s\n' "$manifest" | lapt::expose_add "$pkg" > "$opt_dir/.lapt/exposed" \
     || echo "lapt: $pkg installed at $opt_dir, but some files could not be exposed (see warnings above) -- run 'lapt expose $pkg' to retry"
+  lapt::expose_shadowed "$pkg" < "$opt_dir/.lapt/exposed"
 
   # bin/lib/share are the only categories exposure/wrap.sh do anything with;
   # note any other top-level dir (etc, sbin, ...) so it isn't a silent no-op.
@@ -140,6 +140,13 @@ _install_one() {
   return 0
 }
 
+# Explicit path: lapt's own PATH may not include ~/.lapt/bin. Failure is harmless.
+_update_mandb() {
+  if command -v mandb >/dev/null && [[ -d $LAPT_HOME/share/man ]]; then
+    mandb -uq "$LAPT_HOME/share/man" >/dev/null 2>&1 || true
+  fi
+}
+
 cmd_install() {
   (( $# > 0 )) || lapt::die "usage: lapt install <pkg...>"
   local -a failed=()
@@ -147,6 +154,7 @@ cmd_install() {
   for pkg in "$@"; do
     _install_one "$pkg" || failed+=("$pkg")
   done
+  _update_mandb
   (( ${#failed[@]} == 0 )) || lapt::die "install failed for: ${failed[*]}"
   return 0
 }
@@ -168,6 +176,7 @@ cmd_expose() {
 
   printf '%s\n' "$manifest" | lapt::expose_add "$pkg" > "$opt_dir/.lapt/exposed" \
     || echo "lapt: $pkg still has files that could not be exposed (see warnings above) -- fix the collisions and run 'lapt expose $pkg' again"
+  _update_mandb
   return 0
 }
 
@@ -189,6 +198,7 @@ cmd_remove() {
   for pkg in "$@"; do
     _remove_one "$pkg" || failed+=("$pkg")
   done
+  _update_mandb
   (( ${#failed[@]} == 0 )) || lapt::die "remove failed for: ${failed[*]}"
   return 0
 }
@@ -206,6 +216,7 @@ cmd_list() {
     local version
     version=$(sed -n 's/^version=//p' "$opt_dir/.lapt/version")
     printf '%s %s\n' "$pkg" "$(sed -E 's/\+deb[0-9]+u[0-9]+$//' <<<"$version")"
+    [[ ! -f $opt_dir/.lapt/exposed ]] || lapt::expose_shadowed "$pkg" < "$opt_dir/.lapt/exposed"
   done
   return 0
 }
@@ -318,11 +329,10 @@ cmd_prune() {
 cmd_init() {
   mkdir -p "$LAPT_HOME"
   {
-    echo '# source this to put lapt on PATH/MANPATH: . env'
-    _lapt_pathadd_def
-    echo '_lapt_pathadd "$HOME/.lapt/bin" PATH'
-    echo '_lapt_pathadd "$HOME/.lapt/share/man" MANPATH ":"'
-    echo 'unset -f _lapt_pathadd'
+    echo '# source this to put lapt on PATH: . env'
+    # appended, so lapt never shadows system commands
+    echo 'case ":$PATH:" in *":$HOME/.lapt/bin:"*) ;; *) PATH="$PATH:$HOME/.lapt/bin" ;; esac'
+    echo 'export PATH'
   } > "$LAPT_HOME/env"
 
   echo "lapt: wrote $LAPT_HOME/env -- add this line to your ~/.bashrc:"

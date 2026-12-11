@@ -63,7 +63,38 @@ test_own_symlink_alias_removed() {
   rm -rf "$lapt_home"
 }
 
+# a recorded completion row is removed from the XDG dir
+test_completion_symlink_removed() {
+  local lapt_home opt xdg; lapt_home=$(mktemp -d); opt="$lapt_home/opt/foo"; xdg=$(mktemp -d)
+  local rel=share/bash-completion/completions/foo
+  mkdir -p "$opt/${rel%/*}" "$xdg/bash-completion/completions"; : > "$opt/$rel"
+  ln -s "$opt/$rel" "$xdg/bash-completion/completions/foo"
+
+  printf '%s\n' "$rel" | LAPT_HOME="$lapt_home" XDG_DATA_HOME="$xdg" lapt::expose_remove "foo"
+
+  if [[ -L "$xdg/bash-completion/completions/foo" ]]; then
+    printf 'FAIL: expected completion symlink removed, still present\n'
+    fail=1
+  fi
+
+  rm -rf "$lapt_home" "$xdg"
+}
+
+# a bin/X on PATH other than lapt's own is reported as shadowing
+test_shadowed_bin_warns() {
+  local lapt_home other err; lapt_home=$(mktemp -d); other=$(mktemp -d)
+  printf '#!/bin/sh\n' > "$other/foo"; chmod +x "$other/foo"
+
+  err=$(printf 'bin/foo\n' | PATH="$other:$PATH" LAPT_HOME="$lapt_home" lapt::expose_shadowed "foo" 2>&1)
+  assert_eq "warning names pkg and shadowing path" \
+    "lapt: warning: foo from foo is shadowed by $other/foo" "$err"
+
+  rm -rf "$lapt_home" "$other"
+}
+
 test_own_symlink_removed
+test_completion_symlink_removed
+test_shadowed_bin_warns
 test_reclaimed_symlink_left_alone
 test_own_symlink_alias_removed
 if [[ $fail -eq 0 ]]; then echo "OK"; else exit 1; fi
