@@ -5,7 +5,9 @@ lapt::closure() {
     --no-breaks --no-replaces --no-enhances "$1" | lapt::resolve_closure
 }
 
-lapt::fetch_deb() { (cd "$3" && apt-get download "$1=$2"); }
+lapt::fetch_deb() {
+  (cd "$3" && apt-get download "$1=$2") || { echo "lapt: error: apt-get download failed for $1=$2" >&2; return 1; }
+}
 
 lapt::extract_deb() { dpkg -x "$1" "$2"; }
 

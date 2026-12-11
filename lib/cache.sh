@@ -18,7 +18,6 @@ lapt::cache_ensure() {
   local scratch; scratch=$(mktemp -d)
   echo "lapt: fetching ${name} ${version}..." >&2
   if ! lapt::fetch_deb "$name" "$version" "$scratch"; then
-    echo "lapt: error: apt-get download failed for $name=$version" >&2
     rm -rf "$scratch"
     return 1
   fi
