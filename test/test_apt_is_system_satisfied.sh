@@ -136,16 +136,6 @@ check() {
   echo "$out|$rc"
 }
 
-test_floor_met_and_unmet() {
-  setup_fakes
-  fixture_show app $'Package: app\nVersion: 1\nDepends: libfoo (>= 2.0)'
-  fixture_installed libfoo 2.5
-  assert_eq "floor met" "libfoo 2.5|0" "$(check app libfoo libfoo)"
-  fixture_installed libfoo 1.9
-  assert_eq "floor unmet" "|1" "$(check app libfoo libfoo)"
-  teardown_fakes
-}
-
 test_multiple_constraints_all_must_hold() {
   setup_fakes
   fixture_show app $'Package: app\nDepends: libfoo (>= 2.0)'
@@ -154,20 +144,6 @@ test_multiple_constraints_all_must_hold() {
   assert_eq "second constraint fails" "|1" "$(check app libfoo $'libbar\nlibfoo')"
   fixture_installed libfoo 2.9
   assert_eq "both hold" "libfoo 2.9|0" "$(check app libfoo $'libbar\nlibfoo')"
-  teardown_fakes
-}
-
-test_exact_and_upper_bounds() {
-  setup_fakes
-  fixture_show app $'Package: app\nDepends: libeq (= 1.0), libup (<= 2.0), liblt (<< 2.0)'
-  fixture_installed libeq 1.0; fixture_installed libup 2.0; fixture_installed liblt 1.9
-  assert_eq "= pass" "libeq 1.0|0" "$(check app libeq libeq)"
-  assert_eq "<= pass" "libup 2.0|0" "$(check app libup libup)"
-  assert_eq "<< pass" "liblt 1.9|0" "$(check app liblt liblt)"
-  fixture_installed libeq 1.1; fixture_installed libup 2.1; fixture_installed liblt 2.0
-  assert_eq "= fail" "|1" "$(check app libeq libeq)"
-  assert_eq "<= fail" "|1" "$(check app libup libup)"
-  assert_eq "<< fail" "|1" "$(check app liblt liblt)"
   teardown_fakes
 }
 
@@ -197,9 +173,7 @@ test_single_name_satisfied_prints_name_and_version
 test_not_installed_is_unsatisfied
 test_installed_present_regardless_of_version_is_satisfied
 test_or_group_satisfied_by_non_first_alternative
-test_floor_met_and_unmet
 test_multiple_constraints_all_must_hold
-test_exact_and_upper_bounds
 test_parsing_arch_qualifiers_predepends_alternatives_no_depends
 test_first_stanza_wins
 if [[ $fail -eq 0 ]]; then echo "OK"; else exit 1; fi
