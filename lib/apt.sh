@@ -1,3 +1,14 @@
+lapt::is_installed() { dpkg -s "$1" >/dev/null 2>&1; }
+
+lapt::closure() {
+  apt-cache depends --recurse --no-recommends --no-suggests --no-conflicts \
+    --no-breaks --no-replaces --no-enhances "$1" | lapt::resolve_closure
+}
+
+lapt::fetch_deb() { (cd "$3" && apt-get download "$1=$2"); }
+
+lapt::extract_deb() { dpkg -x "$1" "$2"; }
+
 lapt::is_system_satisfied() {
   local group=$1
   local -a names

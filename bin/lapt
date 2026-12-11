@@ -55,21 +55,20 @@ _install_one() {
     return 0
   fi
 
-  if dpkg -s "$pkg" >/dev/null 2>&1; then
+  if lapt::is_installed "$pkg"; then
     echo "lapt: $pkg is already installed via the system package manager"
     return 0
   fi
 
   local version
-  version=$(apt-cache policy "$pkg" | sed -n 's/^  Candidate: //p')
+  version=$(lapt::pick_candidate "$pkg") && version=${version#* }
   [[ -n $version ]] || { lapt::warn "no apt candidate found for $pkg"; return 1; }
 
   lapt::cache_ensure "$pkg" "$version" || { lapt::warn "failed to fetch $pkg=$version"; return 1; }
   local cache_path; cache_path=$(lapt::cache_entry_path "$pkg" "$version")
 
   local closure
-  closure=$(apt-cache depends --recurse --no-recommends --no-suggests --no-conflicts \
-    --no-breaks --no-replaces --no-enhances "$pkg" | lapt::resolve_closure)
+  closure=$(lapt::closure "$pkg")
 
   local -a specs=("$pkg"$'\t'"$version"$'\t'"$pkg")
   local group
