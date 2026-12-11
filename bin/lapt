@@ -7,6 +7,7 @@ ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 . "$ROOT/lib/wrap.sh"
 . "$ROOT/lib/state.sh"
 . "$ROOT/lib/cache.sh"
+. "$ROOT/lib/remap.sh"
 
 lapt::die() { echo "lapt: $*" >&2; exit 1; }
 lapt::warn() { echo "lapt: $*" >&2; }
@@ -101,6 +102,9 @@ _install_one() {
   local manifest
   manifest=$(lapt::bundle_manifest "$work_dir" "${specs[@]}") || { rm -rf "$work_dir"; lapt::warn "bundle failed for $pkg"; return 1; }
   lapt::bundle_apply "$work_dir" "$opt_dir" <<<"$manifest"
+
+  printf '%s\n' "$manifest" | lapt::needs_remap \
+    && echo "lapt: note: $pkg has compiled-in paths lapt can't serve yet; it may need path remapping"
 
   local wrapper_kind; wrapper_kind=$(printf '%s\n' "$manifest" | lapt::needs_wrapper "$pkg")
   if [[ -n $wrapper_kind ]]; then
