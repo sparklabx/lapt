@@ -20,3 +20,5 @@ An earlier attempt compared the installed version against apt's *candidate* vers
 ## Consequences
 
 The `opt/<pkg>/.lapt/system-deps` record from ADR-0007 is unchanged. A skipped dependency can still go stale if the host later downgrades or removes it, and the repair is still remove-and-reinstall (ADR-0016).
+
+Constraints are read from each closure member's candidate version, including members the host already has installed. On a host with pending upgrades (installed older than candidate), this can bundle a copy the host didn't need, for example libcurl when the curl candidate pins `libcurl4t64 (= <newer>)`. We accept this: it only costs disk, and it can't trigger the libc6 error within one release, because glibc's upstream version doesn't change during a release. The exact fix would be to read constraints only from members lapt bundles, which needs a re-check loop.

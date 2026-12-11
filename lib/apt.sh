@@ -17,40 +17,24 @@ declare -gA LAPT_CONSTRAINTS=()
 LAPT_UNMET=""
 
 # lapt::collect_constraints <top-pkg> < closure groups (one per line, a|b = OR)
-# One apt-cache show for all members; first stanza per package (apt lists the
-# newest version first, i.e. the one lapt installs).
+# One apt-cache show for all members, parsed with POSIX awk (mawk-safe).
 lapt::collect_constraints() {
   LAPT_CONSTRAINTS=()
-  local -a names=("$1") alts items
-  local g
-  while IFS= read -r g; do
-    [[ -z $g ]] && continue
-    IFS='|' read -r -a alts <<<"$g"
-    names+=("${alts[@]}")
-  done
-  local line pkg="" skip=0 item alt dep
-  local -A seen=()
-  local re='^[[:space:]]*([^[:space:](:]+)(:[^[:space:](]+)?[[:space:]]*\([[:space:]]*(>=|<=|=|>>|<<)[[:space:]]*([^[:space:])]+)[[:space:]]*\)'
-  while IFS= read -r line; do
-    if [[ -z $line ]]; then pkg=""; skip=0; continue; fi
-    (( skip )) && continue
-    if [[ $line == "Package: "* ]]; then
-      pkg=${line#Package: }
-      if [[ -n ${seen[$pkg]+x} ]]; then skip=1; else seen[$pkg]=1; fi
-      continue
-    fi
-    [[ $line == "Depends: "* || $line == "Pre-Depends: "* ]] || continue
-    IFS=',' read -r -a items <<<"${line#*: }"
-    for item in "${items[@]}"; do
-      IFS='|' read -r -a alts <<<"$item"
-      for alt in "${alts[@]}"; do
-        if [[ $alt =~ $re ]]; then
-          dep=${BASH_REMATCH[1]}
-          LAPT_CONSTRAINTS[$dep]+="${LAPT_CONSTRAINTS[$dep]:+$'\n'}${BASH_REMATCH[3]} ${BASH_REMATCH[4]}"
-        fi
-      done
-    done
-  done < <(apt-cache show "${names[@]}" 2>/dev/null)
+  local -a names; mapfile -t names < <(tr '|' '\n' | grep -v '^$')
+  local dep op ver
+  while read -r dep op ver; do
+    LAPT_CONSTRAINTS[$dep]+="${LAPT_CONSTRAINTS[$dep]:+$'\n'}$op $ver"
+  done < <(apt-cache show "$1" "${names[@]}" 2>/dev/null | awk '
+    # shortcut: first stanza per package, not matched to the candidate; wrong for pinned versions
+    /^Package: / { skip = seen[$2]++ }
+    !skip && /^(Pre-)?Depends: / {
+      sub(/^[^:]+: /, ""); n = split($0, deps, /[,|]/)
+      for (i = 1; i <= n; i++) {
+        if (deps[i] !~ /\(/) continue
+        gsub(/[()]/, " ", deps[i]); split(deps[i], f, " "); sub(/:.*/, "", f[1])
+        print f[1], f[2], f[3]  # name op version
+      }
+    }')
 }
 
 lapt::is_system_satisfied() {
