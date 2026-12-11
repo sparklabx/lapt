@@ -11,11 +11,54 @@ lapt::fetch_deb() {
 
 lapt::extract_deb() { dpkg -x "$1" "$2"; }
 
+# name -> newline-separated "op version" constraints the closure places on it
+declare -gA LAPT_CONSTRAINTS=()
+# set by is_system_satisfied when an installed package fails a constraint
+LAPT_UNMET=""
+
+# lapt::collect_constraints <top-pkg> < closure groups (one per line, a|b = OR)
+# One apt-cache show for all members; first stanza per package (apt lists the
+# newest version first, i.e. the one lapt installs).
+lapt::collect_constraints() {
+  LAPT_CONSTRAINTS=()
+  local -a names=("$1") alts items
+  local g
+  while IFS= read -r g; do
+    [[ -z $g ]] && continue
+    IFS='|' read -r -a alts <<<"$g"
+    names+=("${alts[@]}")
+  done
+  local line pkg="" skip=0 item alt dep
+  local -A seen=()
+  local re='^[[:space:]]*([^[:space:](:]+)(:[^[:space:](]+)?[[:space:]]*\([[:space:]]*(>=|<=|=|>>|<<)[[:space:]]*([^[:space:])]+)[[:space:]]*\)'
+  while IFS= read -r line; do
+    if [[ -z $line ]]; then pkg=""; skip=0; continue; fi
+    (( skip )) && continue
+    if [[ $line == "Package: "* ]]; then
+      pkg=${line#Package: }
+      if [[ -n ${seen[$pkg]+x} ]]; then skip=1; else seen[$pkg]=1; fi
+      continue
+    fi
+    [[ $line == "Depends: "* || $line == "Pre-Depends: "* ]] || continue
+    IFS=',' read -r -a items <<<"${line#*: }"
+    for item in "${items[@]}"; do
+      IFS='|' read -r -a alts <<<"$item"
+      for alt in "${alts[@]}"; do
+        if [[ $alt =~ $re ]]; then
+          dep=${BASH_REMATCH[1]}
+          LAPT_CONSTRAINTS[$dep]+="${LAPT_CONSTRAINTS[$dep]:+$'\n'}${BASH_REMATCH[3]} ${BASH_REMATCH[4]}"
+        fi
+      done
+    done
+  done < <(apt-cache show "${names[@]}" 2>/dev/null)
+}
+
 lapt::is_system_satisfied() {
   local group=$1
   local -a names
   IFS='|' read -r -a names <<<"$group"
-  local name status installed line
+  LAPT_UNMET=""
+  local name status installed line op ver ok
   for name in "${names[@]}"; do
     status=$(dpkg -s "$name" 2>/dev/null) || continue
     installed=""
@@ -27,6 +70,12 @@ lapt::is_system_satisfied() {
       esac
     done <<<"$status"
     [[ -n $installed ]] || continue
+    ok=1
+    while read -r op ver; do
+      [[ -z $op ]] && continue
+      dpkg --compare-versions "$installed" "$op" "$ver" || { ok=0; LAPT_UNMET="$installed $op $ver"; break; }
+    done <<<"${LAPT_CONSTRAINTS[$name]:-}"
+    (( ok )) || continue
     printf '%s %s\n' "$name" "$installed"
     return 0
   done
