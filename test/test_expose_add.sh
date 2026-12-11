@@ -55,22 +55,24 @@ test_non_exposable_category_not_exposed() {
   rm -rf "$lapt_home"
 }
 
-# bash-completion/desktop/icon/mime files are not exposed at all -- dropped
-# from scope, not routed anywhere (only bin/ and share/man/ are exposed)
-test_bash_completion_not_exposed() {
-  local lapt_home opt; lapt_home=$(mktemp -d); opt="$lapt_home/opt/foo"
+# bash completions are linked into $XDG_DATA_HOME, not $LAPT_HOME; the
+# recorded row stays the bare rel path
+test_bash_completion_exposed_to_xdg() {
+  local lapt_home opt xdg; lapt_home=$(mktemp -d); opt="$lapt_home/opt/foo"; xdg=$(mktemp -d)
   mkdir -p "$opt/share/bash-completion/completions"; : > "$opt/share/bash-completion/completions/foo"
 
   local out
   out=$(printf 'share/bash-completion/completions/foo\t%s\tfoo\n' "$opt/share/bash-completion/completions/foo" \
-    | LAPT_HOME="$lapt_home" lapt::expose_add "foo")
-  assert_eq "no rows printed" "" "$out"
+    | LAPT_HOME="$lapt_home" XDG_DATA_HOME="$xdg" lapt::expose_add "foo")
+  assert_eq "printed bare rel path" "share/bash-completion/completions/foo" "$out"
+  assert_eq "symlink in XDG dir" "$opt/share/bash-completion/completions/foo" \
+    "$(readlink "$xdg/bash-completion/completions/foo")"
   if [[ -e "$lapt_home/share/bash-completion" ]]; then
-    printf 'FAIL: bash-completion must not be exposed\n'
+    printf 'FAIL: completion must not land under LAPT_HOME\n'
     fail=1
   fi
 
-  rm -rf "$lapt_home"
+  rm -rf "$lapt_home" "$xdg"
 }
 
 # a nested man page path gets its parent dirs created under lapt_home
@@ -185,7 +187,7 @@ test_already_exposed_symlink_alias_row_is_left_alone() {
 test_top_level_bin_file_exposed
 test_dependency_file_not_exposed
 test_non_exposable_category_not_exposed
-test_bash_completion_not_exposed
+test_bash_completion_exposed_to_xdg
 test_nested_man_page_exposed
 test_collision_at_dest_is_not_exposed_and_fails
 test_collision_on_one_row_does_not_block_others

@@ -93,7 +93,7 @@ curl 8.4.0
 - `lapt expose <pkg>` — (re-)symlink an installed package's own binaries/man
   pages into `$LAPT_HOME`.
 - `lapt init` — write (or regenerate) `$LAPT_HOME/env`, which puts
-  `$LAPT_HOME/bin` on `PATH` and `$LAPT_HOME/share/man` on `MANPATH`.
+  `$LAPT_HOME/bin` at the end of `PATH` (man pages are found via `PATH`).
 
 See [`CONTEXT.md`](CONTEXT.md) for the full domain model (closures, exposure,
 vendoring, etc.) and [`docs/adr/`](docs/adr/) for the design decisions behind
