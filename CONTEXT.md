@@ -59,7 +59,7 @@ The policy that runtime libraries are never shared between installed packages â€
 _Avoid_: vendoring in the LD_LIBRARY_PATH sense (unrelated to the `vendor` subcommand)
 
 **Remapping**:
-Running an installed package inside a private filesystem view where its own verbatim `usr/` tree appears at `/usr`, so paths compiled into its binaries resolve. Done with bwrap for every package when bwrap works; with proot only for packages **remap detection** flags; otherwise plain wrappers plus an install-time warning for flagged packages (`pkgenv/` is retired). lapt installs bwrap or proot itself as ordinary lapt packages when needed. See ADR-0018.
+Running a package that **remap detection** flags inside a filesystem view where its own verbatim `usr/` tree is overlaid on the host's `/usr` (package files on top), so paths compiled into its binaries resolve. Everything outside `/usr`, including `/etc`, is the host's, read-write as usual; the view is not a sandbox. The backend is chosen once at install time and baked into the wrapper: host bwrap, then lapt-installed bwrap (both must pass an overlay probe), then lapt-installed proot, otherwise a plain wrapper plus an install-time warning (`pkgenv/` is retired). Unflagged packages are never remapped and stay flattened. See ADR-0018.
 _Avoid_: chroot (needs root), relocation (lapt doesn't patch binaries)
 
 **Remap detection**:
