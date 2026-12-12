@@ -20,10 +20,11 @@ from source. Under the hood it's a thin wrapper around `apt-get download` +
   copies of the same library drifting apart. If the system copy later gets
   removed, reinstalling (`lapt remove <pkg> && lapt install <pkg>`) bundles
   a replacement.
-- **Patches up compiled-in absolute paths** - a few packages (`git`, `file`,
-  `bison`) hardcode default paths like `/usr/lib/git-core` that break once
-  relocated into `opt/<pkg>/`. `pkgenv/<pkg>` declares the env vars each one
-  needs, exported automatically in its wrapper.
+- **Fixes compiled-in absolute paths** - packages that hardcode paths like
+  `/usr/lib/git-core` (`git`, `file`, `bison`) are detected at install and run
+  in a view where their own `usr/` tree is overlaid on `/usr`, using `bwrap`
+  (the host's, or one lapt installs) or else `proot`. Other packages are not
+  affected. If neither works, lapt warns and installs the package as usual.
 
 ## Requirements
 
@@ -85,9 +86,6 @@ curl 8.4.0
   `LD_LIBRARY_PATH`, `PKG_CONFIG_PATH`) pointing at already-installed
   packages' own `opt/<pkg>` trees, for linking an external build against
   them.
-- `lapt rewrap <pkg>` — refresh an installed package's wrapper in place
-  (e.g. after adding or editing its `pkgenv/<pkg>` entry), without
-  reinstalling.
 - `lapt prune` — reclaim cache entries no longer referenced by any installed
   or vendored package.
 - `lapt expose <pkg>` — (re-)symlink an installed package's own binaries/man
