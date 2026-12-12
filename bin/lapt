@@ -235,6 +235,19 @@ _remove_one() {
   local opt_dir="$LAPT_HOME/opt/$pkg"
   [[ -f "$opt_dir/.lapt/version" ]] || { lapt::warn "$pkg is not installed"; return 1; }
 
+  # remapped wrappers bake in $LAPT_HOME/bin/<tool> (the remap backend)
+  local f deps=()
+  while read -r f; do
+    f=${f#"$LAPT_HOME/opt/"}; f=${f%%/*}
+    [[ $f == "$pkg" ]] || deps+=("$f")
+  done < <(grep -lF -f <(awk -F/ -v h="$LAPT_HOME" '/^bin\//{print h"/bin/"$2" "}' "$opt_dir/.lapt/exposed") \
+             "$LAPT_HOME"/opt/*/.lapt/wrap/* 2>/dev/null)
+  if (( ${#deps[@]} )); then
+    mapfile -t deps < <(printf '%s\n' "${deps[@]}" | sort -u)
+    lapt::warn "$pkg is the remap backend for: ${deps[*]} — remove those first"
+    return 1
+  fi
+
   lapt::expose_remove "$pkg" < "$opt_dir/.lapt/exposed"
   rm -rf "$opt_dir"
   echo "lapt: removed $pkg"

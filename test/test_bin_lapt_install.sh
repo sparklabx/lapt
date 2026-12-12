@@ -256,6 +256,31 @@ test_remap_falls_back_to_proot() {
   teardown_fakes
 }
 
+# the system already has bubblewrap (but it fails here): nothing is installed
+# or warned about for it, and proot takes over
+test_remap_system_bubblewrap_then_proot() {
+  setup_fakes
+  fixture_remap_pkg
+  printf '#!/bin/sh\nexit 1\n' > "$FAKEBIN/hostbwrap"; chmod +x "$FAKEBIN/hostbwrap"
+  fixture_tool bubblewrap bwrap 1
+  echo 1.0 > "$FIXTURE_DIR/dpkg_status/bubblewrap"
+  fixture_tool proot proot 0
+
+  local out rc
+  out=$(LAPT_HOST_BWRAP="$FAKEBIN/hostbwrap" PATH="$FAKEBIN:$PATH" "$LAPT" install foo 2>&1)
+  rc=$?
+
+  assert_exit0 "install exits 0: $out" "$rc"
+  case $out in
+    *"is not installed"*) printf 'FAIL: unexpected "is not installed" warning: %s\n' "$out"; fail=1 ;;
+  esac
+  [[ -e $HOME/.lapt/opt/bubblewrap ]] && { printf 'FAIL: system bubblewrap must not be installed by lapt\n'; fail=1; }
+  grep -q "$HOME/.lapt/bin/proot" "$HOME/.lapt/opt/foo/.lapt/wrap/foo" 2>/dev/null \
+    || { printf 'FAIL: wrapper should use proot\n'; fail=1; }
+
+  teardown_fakes
+}
+
 # no backend works: warn, and fall back to the flattened layout and no wrapper
 test_remap_without_backend_warns_and_flattens() {
   setup_fakes
@@ -592,6 +617,7 @@ test_library_only_install_succeeds_and_rewrites_pc
 test_install_happy_path_no_deps
 test_remap_with_host_bwrap
 test_remap_falls_back_to_proot
+test_remap_system_bubblewrap_then_proot
 test_remap_without_backend_warns_and_flattens
 test_install_runs_mandb
 test_system_satisfied_dep_is_skipped

@@ -137,6 +137,32 @@ test_multiple_pkgs_partial_failure_still_removes_rest() {
   teardown_fixture
 }
 
+# a remap backend that remapped wrappers still exec is not removable until they go
+test_remove_refuses_backend_used_by_wrappers() {
+  setup_fixture
+  fixture_installed_pkg proot
+  mkdir -p "$HOME/.lapt/opt/foo/.lapt/wrap"
+  printf '#!/bin/sh\nexec env PROOT_NO_SECCOMP=1 %s/.lapt/bin/proot -b /a:/a "/usr/bin/foo" "$@"\n' "$HOME" \
+    > "$HOME/.lapt/opt/foo/.lapt/wrap/foo"
+
+  local out rc
+  out=$("$LAPT" remove proot 2>&1)
+  rc=$?
+  [[ $rc -ne 0 ]] || { printf 'FAIL: removing a used backend must exit nonzero\n'; fail=1; }
+  case $out in
+    *"proot is the remap backend for: foo"*) ;;
+    *) printf 'FAIL: expected message naming foo, got: %s\n' "$out"; fail=1 ;;
+  esac
+  [[ -d $HOME/.lapt/opt/proot ]] || { printf 'FAIL: proot must stay installed\n'; fail=1; }
+
+  "$LAPT" remove foo >/dev/null 2>&1
+  out=$("$LAPT" remove proot 2>&1)
+  assert_exit0 "proot removable once foo is gone: $out" "$?"
+
+  teardown_fixture
+}
+
+test_remove_refuses_backend_used_by_wrappers
 test_remove_on_uninstalled_pkg_errors
 test_remove_deletes_opt_dir_and_unlinks_exposed_files
 test_remove_does_not_touch_reclaimed_symlink
