@@ -39,7 +39,7 @@ test_verbatim_bin_wrapped_with_view_and_foreign_skipped() {
     | lapt::wrap_top_level_bins "$work_dir" "/opt/foo" "foo" "" "" "bwrap --x"
 
   assert_eq "wrapper execs the usr/bin path through the view" \
-    "$(printf '#!/bin/sh\nexec bwrap --x "/opt/foo/usr/bin/foo" "$@"')" \
+    "$(printf '#!/bin/sh\nexec bwrap --x "/usr/bin/foo" "$@"')" \
     "$(cat "$work_dir/.lapt/wrap/foo" 2>/dev/null)"
   if [[ -e $work_dir/.lapt/wrap/python3 ]]; then
     printf 'FAIL: foreign bin must not be wrapped\n'

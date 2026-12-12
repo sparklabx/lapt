@@ -224,8 +224,8 @@ test_remap_with_host_bwrap() {
   assert_eq "verbatim usr/ layout" "real /usr/share/lapt-test-xyz/data" "$(cat "$opt_dir/usr/bin/foo" 2>/dev/null)"
   [[ -e $opt_dir/bin ]] && { printf 'FAIL: verbatim package must not be flattened\n'; fail=1; }
   assert_eq "wrapper runs foo through the bwrap overlay" \
-    "$(printf '#!/bin/sh\nexport LD_LIBRARY_PATH="%s/usr/lib:$LD_LIBRARY_PATH"\nexport PATH="%s/usr/bin:$PATH"\nexec %s --bind / / --dev-bind /dev /dev --overlay-src /usr --overlay-src %s/usr --ro-overlay /usr "%s/usr/bin/foo" "$@"' \
-      "$opt_dir" "$opt_dir" "$FAKEBIN/hostbwrap" "$opt_dir" "$opt_dir")" \
+    "$(printf '#!/bin/sh\nexport LD_LIBRARY_PATH="%s/usr/lib:$LD_LIBRARY_PATH"\nexport PATH="%s/usr/bin:$PATH"\nexec %s --bind / / --dev-bind /dev /dev --overlay-src /usr --overlay-src %s/usr --ro-overlay /usr "/usr/bin/foo" "$@"' \
+      "$opt_dir" "$opt_dir" "$FAKEBIN/hostbwrap" "$opt_dir")" \
     "$(cat "$opt_dir/.lapt/wrap/foo" 2>/dev/null)"
   assert_eq "exposed symlink points at the wrapper" "$opt_dir/.lapt/wrap/foo" "$(readlink "$HOME/.lapt/bin/foo" 2>/dev/null)"
 
@@ -249,8 +249,8 @@ test_remap_falls_back_to_proot() {
   assert_exit0 "proot-remapped install exits 0: $out" "$rc"
   [[ -e $HOME/.lapt/opt/bubblewrap ]] && { printf 'FAIL: failing bubblewrap must be removed again\n'; fail=1; }
   assert_eq "wrapper runs foo through proot with host-missing binds" \
-    "$(printf '#!/bin/sh\nexport LD_LIBRARY_PATH="%s/usr/lib:$LD_LIBRARY_PATH"\nexport PATH="%s/usr/bin:$PATH"\nexec %s/.lapt/bin/proot -b %s/usr/bin/foo:/usr/bin/foo -b %s/usr/share/lapt-test-xyz:/usr/share/lapt-test-xyz "%s/usr/bin/foo" "$@"' \
-      "$opt_dir" "$opt_dir" "$HOME" "$opt_dir" "$opt_dir" "$opt_dir")" \
+    "$(printf '#!/bin/sh\nexport LD_LIBRARY_PATH="%s/usr/lib:$LD_LIBRARY_PATH"\nexport PATH="%s/usr/bin:$PATH"\nexec env PROOT_NO_SECCOMP=1 %s/.lapt/bin/proot -b %s/usr/bin/foo:/usr/bin/foo -b %s/usr/share/lapt-test-xyz:/usr/share/lapt-test-xyz "/usr/bin/foo" "$@"' \
+      "$opt_dir" "$opt_dir" "$HOME" "$opt_dir" "$opt_dir")" \
     "$(cat "$opt_dir/.lapt/wrap/foo" 2>/dev/null)"
 
   teardown_fakes

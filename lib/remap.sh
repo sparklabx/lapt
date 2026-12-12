@@ -62,7 +62,8 @@ lapt::view_prefix() {
     # --bind / / alone leaves /dev unusable (EACCES on /dev/null)
     printf '%q --bind / / --dev-bind /dev /dev --overlay-src /usr --overlay-src %q --ro-overlay /usr' "$tool" "$opt_dir/usr"
   else
-    printf '%q' "$tool"
+    # seccomp acceleration is a common source of proot failures (nix-portable disables it too)
+    printf 'env PROOT_NO_SECCOMP=1 %q' "$tool"
     while IFS= read -r r; do
       printf ' -b %q' "$opt_dir/$r:/$r"
     done < <(lapt::missing_in_host "$work_dir")

@@ -280,6 +280,10 @@ cmd_vendor() {
     [[ -f "$LAPT_HOME/opt/$pkg/.lapt/version" ]] || missing+=("$pkg")
   done
   (( ${#missing[@]} == 0 )) || lapt::die "not installed: ${missing[*]} — run 'lapt install' first"
+  # remapped packages keep the verbatim usr/ layout and only work inside their view (#27)
+  for pkg in "$@"; do
+    [[ ! -d "$LAPT_HOME/opt/$pkg/usr" ]] || lapt::die "$pkg needs path remapping, which vendor doesn't support yet (see issue #27)"
+  done
 
   _lapt_pathadd_def
 

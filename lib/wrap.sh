@@ -41,7 +41,10 @@ lapt::wrap_top_level_bins() {
   mkdir -p "$work_dir/.lapt/wrap"
   while IFS=$'\t' read -r rel src origin; do
     [[ $origin == "$pkg" && ( $rel == bin/* || $rel == usr/bin/* ) ]] || continue
-    lapt::write_wrapper "$work_dir/.lapt/wrap/${rel##*/}" "$opt_dir/$rel" "$lib_dir" "$bin_dir" "$view"
+    # inside a view the binary is at /usr/bin/<name>, which is also the argv[0] it prints
+    local target=$opt_dir/$rel
+    [[ -n $view ]] && target=/$rel
+    lapt::write_wrapper "$work_dir/.lapt/wrap/${rel##*/}" "$target" "$lib_dir" "$bin_dir" "$view"
   done
 }
 
