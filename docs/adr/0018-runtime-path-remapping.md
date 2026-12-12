@@ -1,37 +1,48 @@
 # Runtime path remapping with bwrap, then proot, then wrappers
 
-Many Debian binaries compile in absolute paths (`/usr/lib/git-core`, `/usr/share/bison`, `/usr/share/file`). lapt installs into `~/.lapt/opt/<pkg>/`, so those paths point nowhere. Today the only fix is a hand-written `pkgenv/<pkg>` entry (ADR-0015), which requires knowing every broken package in advance. We decided to make those paths resolve at runtime by running the package in a private filesystem view where its own files appear at `/usr`.
+Many Debian binaries compile in absolute paths (`/usr/lib/git-core`, `/usr/share/bison`, `/usr/share/file`). lapt installs into `~/.lapt/opt/<pkg>/`, so those paths point nowhere. Today the only fix is a hand-written `pkgenv/<pkg>` entry (ADR-0015), which requires knowing every broken package in advance. We decided to make those paths resolve at runtime by running the package in a filesystem view where its own files appear under `/usr`.
 
 ## Decided
 
-The strategy is chosen per host and per package:
+**Only packages that detection flags are remapped**, on every host. Unflagged packages keep the flattened layout (ADR-0014) and a plain wrapper. Remapped packages keep the verbatim Debian `usr/` layout under `opt/<pkg>/`, so the path a binary compiled in exists inside the view. The layout therefore depends only on detection; the host only decides which tool builds the view.
 
-1. **bwrap works (unprivileged user namespaces available):** every package is remapped. The cost is a few milliseconds per command start.
-2. **bwrap unavailable, proot works:** proot is used only for packages that detection flags, because proot's ptrace overhead is real.
-3. **Neither works:** today's plain wrappers, and lapt prints a warning for each flagged package, for example `git: needs path remapping, but neither bwrap nor proot works on this host; it may not work`.
+**The backend is chosen once, at install time**, and written into the wrapper. lapt tries these in order and takes the first that works:
 
-**`pkgenv/` and `lapt rewrap` are removed** when remapping lands (supersedes ADR-0015). They covered only three packages (git, file, bison), and only on hosts that have neither sandbox. The detection warning replaces them with no catalog to maintain. They stay until this change ships, so those three packages keep working in the meantime.
+1. The host's `/usr/bin/bwrap`, if a probe that overlays `/usr` succeeds. Host bwrap goes first because on Ubuntu 24.04+ only `/usr/bin/bwrap` has the AppArmor profile that allows unprivileged user namespaces.
+2. bubblewrap installed by lapt as an ordinary lapt package, if the same probe succeeds. If it fails, lapt removes it again.
+3. proot installed by lapt as an ordinary lapt package, if `proot true` works.
+4. A plain wrapper, plus a warning, for example `git: needs path remapping, but neither bwrap nor proot works on this host; it may not work`.
 
-**lapt installs bubblewrap or proot itself** as ordinary lapt packages when it needs them, and prints a one-line notice. Both `.deb`s are a single binary. bwrap needs libc6, libcap2 and libselinux1; proot needs libc6 and libtalloc2.
+If the host changes later (user namespaces disabled, `~/.lapt` copied to another machine), the wrapper fails until the package is reinstalled, the same repair as a drifted system-satisfied dependency.
 
-**Remapped packages keep the verbatim Debian `usr/` layout** under `opt/<pkg>/`, so the path a binary compiled in exists inside the view. Packages that are not remapped stay flattened, as described in ADR-0014.
+**The view changes only `/usr`.** The host root is bound read-write, so the program can write exactly what the user can (repos, `/tmp`, project dirs outside `$HOME`, `/run/user` sockets). The view is not a sandbox: the program runs as the user, so kernel permissions already apply, and a read-only root would only break legitimate writes. `/usr` is read-only:
 
-**Detection** decides whether a package needs remapping. lapt greps the package's files for absolute paths (`grep -aoE '/(usr|etc|var|lib)/...'`). A hit counts when the path, or its parent directory, is shipped by the package's dependency closure and is missing on the host. This supersedes ADR-0015's "no detection heuristic" clause.
+- **bwrap:** an overlay with the package's `usr/` as the top layer and the host's `/usr` below, so the package's bundled files win on a name clash (ADR-0001) and host files fill in the rest, including system-satisfied dependencies. This needs bwrap ≥0.10 (`--overlay-src`/`--ro-overlay`) and kernel ≥5.11; the probe checks both at once.
+- **proot:** proot has no overlay, so lapt binds each top-level entry the package ships that the host lacks (for example `-b opt/git/usr/lib/git-core:/usr/lib/git-core`). Where both sides have an entry the host's wins, the reverse of bwrap. Since only missing entries are bound, the two agree in practice; making them identical isn't worth the code.
 
-Detection only answers yes or no per package; it does not list the exact paths to fix. A prototype confirmed this on a simulated minimal host:
+**`/etc` is not mapped**; the package sees the host's `/etc`. Debian packages keep their data under `/usr`, and `/etc` holds admin-editable config with built-in defaults. In a test `file` worked with `/etc/magic` deleted, and Debian's git ships no `/etc/gitconfig`. A scan of a desktop host's packages found only degradations (nano loses syntax highlighting, vim loses Debian's defaults, X apps lose app-defaults). Many `/etc` files are generated by `postinst` and aren't in the `.deb`, so mapping would be partial anyway. If a package needs it later, bwrap can add an overlay with the host on top, which only fills gaps.
 
-- **Positives:** git, file and bison were flagged, each including the path `pkgenv/` fixes.
-- **Negatives:** curl, jq, ripgrep, tree and htop were not flagged.
-- **Speed:** scanning took about 1 s for git and under 0.15 s for the others.
-- **Noise:** git's list included docs and example-script paths. This is acceptable because only the yes/no answer is used.
+**`pkgenv/` and `lapt rewrap` are removed** when remapping lands (supersedes ADR-0015). They covered only three packages (git, file, bison), and only on hosts that have neither sandbox. The detection warning replaces them with no catalog to maintain.
+
+**Detection** decides whether a package needs remapping. lapt greps the package's files for absolute paths (`grep -aoE '/(usr|etc|var|lib)/...'`). A hit counts when the path is shipped by the package's dependency closure and is missing on the host, or when its parent directory is shipped and missing. This supersedes ADR-0015's "no detection heuristic" clause. Detection only answers yes or no per package; it does not list the exact paths to fix.
+
+## Evidence
+
+Measured in `test/sandbox.sh` (Debian 13, bwrap 0.12, kernel 6.12):
+
+- **bwrap per-path binds fail:** bwrap can't create a mount point inside the host's root-owned `/usr` ("Read-only file system" with `--ro-bind / /`, "Permission denied" with `--bind / /`). The overlay works and keeps host `/usr` visible.
+- **Detection on real packages:** git, file and bison flagged; jq, ripgrep, tree and htop not. curl is a known false positive: it's flagged for its krb5 and sasl2 plugin directories, which are only searched at runtime. A false positive costs speed but breaks nothing, so no exclusion rule was added.
+- **proot cost**, git on a 3,874-file repo with 300 commits, warm runs: `--version` 0.002 s → 0.008 s, `status` 0.04 s → 0.27 s, `log -p -300` 0.05 s → 0.36 s. The overhead scales with syscalls, so large repos get slower. Accepted: hosts where bwrap fails pay for it.
 
 ## Considered Options
 
+- **proot only:** one backend and fewer code paths, and proot works on more hosts (it needs no user namespaces, only ptrace). Rejected for the 6–9× slowdown on filesystem-heavy work where bwrap is available.
+- **Remap every package under bwrap:** a safety net for packages that detection misses. Rejected: it would make the layout depend on the host as well as on detection, and on proot hosts those packages would be missed anyway.
+- **Choose the backend per run:** adapts if the host changes, but every command pays for a probe and the wrapper becomes branching logic.
+- **Bind the root read-only, with `$HOME` writable:** no security gain, since the program already runs as the user, and it breaks `/tmp`, `/run/user` sockets and project dirs outside `$HOME`.
 - **Rebuild from source with a `~/.lapt` prefix:** deferred. It is correct but slow, and it needs a build toolchain on the host.
 - **Grow the `pkgenv/` catalog, or keep it as a fallback:** rejected. It only covers cases someone has already hit, and the fallback case (no bwrap and no proot) is rare.
 
 ## Open
 
-- Whether the remap view also maps the package's own `etc/`. file was flagged for `/etc/magic`, and git reads `/etc/gitconfig`.
-- How bwrap places the package's `usr/` over the host's `/usr`: an overlay, or binds per path. The test of bwrap mounting onto a path that doesn't exist on the host has not been run.
-- The false-positive rate of detection has only been measured on 5 negatives. A false positive costs speed (proot) but does not break anything.
+- The false-positive rate of detection has only been measured on 6 negatives (one false positive, curl).

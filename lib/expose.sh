@@ -1,26 +1,31 @@
 # Where a recorded rel path is exposed; empty for rels that aren't exposed.
+# Verbatim (remapped) packages record usr/-prefixed rels; they expose the same.
 lapt::expose_dest() {
-  case $1 in
-    bin/*|share/man/*) echo "$LAPT_HOME/$1" ;;
+  local r=${1#usr/}
+  case $r in
+    bin/*|share/man/*) echo "$LAPT_HOME/$r" ;;
     share/bash-completion/completions/*)
-      echo "${XDG_DATA_HOME:-$HOME/.local/share}/bash-completion/completions/${1##*/}" ;;
+      echo "${XDG_DATA_HOME:-$HOME/.local/share}/bash-completion/completions/${r##*/}" ;;
   esac
 }
 
 lapt::expose_add() {
   local pkg=$1
   local opt_dir="$LAPT_HOME/opt/$pkg"
-  local rel src origin dest miss=0
+  local rel src origin dest target miss=0
   while IFS=$'\t' read -r rel src origin; do
     [[ $origin == "$pkg" ]] || continue
     dest=$(lapt::expose_dest "$rel")
     [[ -n $dest ]] || continue
-    if [[ -L $dest && $(readlink "$dest") == "$opt_dir/$rel" ]]; then
+    target=$opt_dir/$rel
+    # bins link to their wrapper when the package has one
+    [[ ${rel#usr/} == bin/* && -e $opt_dir/.lapt/wrap/${rel##*/} ]] && target=$opt_dir/.lapt/wrap/${rel##*/}
+    if [[ -L $dest && $(readlink "$dest") == "$target" ]]; then
       echo "$rel"
       continue
     fi
     mkdir -p "$(dirname "$dest")"
-    if ln -s "$opt_dir/$rel" "$dest" 2>/dev/null; then
+    if ln -s "$target" "$dest" 2>/dev/null; then
       echo "$rel"
     else
       echo "lapt: warning: could not expose $rel: $dest already exists" >&2
@@ -37,7 +42,7 @@ lapt::expose_remove() {
   while IFS= read -r rel; do
     dest=$(lapt::expose_dest "$rel")
     [[ -L $dest ]] || continue
-    [[ $(readlink "$dest") == "$opt_dir/$rel" ]] || continue
+    [[ $(readlink "$dest") == "$opt_dir"/* ]] || continue
     rm -f "$dest"
   done
 }
@@ -46,6 +51,7 @@ lapt::expose_remove() {
 lapt::expose_shadowed() {
   local pkg=$1 rel found
   while IFS= read -r rel; do
+    rel=${rel#usr/}
     [[ $rel == bin/* ]] || continue
     found=$(type -P "${rel#bin/}")
     [[ -z $found || $found == "$LAPT_HOME/$rel" ]] \

@@ -38,13 +38,39 @@ commands:
   list [pkg...]      list installed packages
   vendor <pkg...>    use installed package(s) as build dependency
   expose <pkg>       make an installed package available (binary, man page, etc.)
-  rewrap <pkg>       refresh an installed package's wrapper (e.g. after editing pkgenv/<pkg>)
   prune              prune cache files
   init               set up shell integration ($LAPT_HOME/env)
 EOF
 }
 
 LAPT_HOME="$HOME/.lapt"
+
+# Sets _BACKEND to "bwrap <path>", "proot <path>" or "" (chosen once per run).
+# lapt-installed tools are ordinary packages, removed again if they don't work.
+_pick_backend() {
+  [[ -z ${_BACKEND+x} ]] || return 0
+  _BACKEND=""
+  local tool fresh bin host=${LAPT_HOST_BWRAP:-/usr/bin/bwrap} # env override is for tests
+  if lapt::bwrap_ok "$host"; then _BACKEND="bwrap $host"; return 0; fi
+  for tool in bubblewrap proot; do
+    fresh=0
+    if [[ ! -d $LAPT_HOME/opt/$tool ]]; then
+      LAPT_NO_REMAP=1 _install_one "$tool" >&2 || continue
+      # _install_one succeeds without installing when the system has the package
+      [[ -d $LAPT_HOME/opt/$tool ]] && fresh=1
+    fi
+    if [[ $tool == bubblewrap ]]; then
+      bin=$LAPT_HOME/bin/bwrap
+      lapt::bwrap_ok "$bin" && { _BACKEND="bwrap $bin"; return 0; }
+    else
+      bin=$LAPT_HOME/bin/proot
+      [[ -x $bin ]] || bin=/usr/bin/proot
+      "$bin" true >/dev/null 2>&1 && { _BACKEND="proot $bin"; return 0; }
+    fi
+    (( fresh )) && _remove_one "$tool" >&2
+  done
+  return 0
+}
 
 _install_one() {
   local pkg=$1
@@ -101,12 +127,29 @@ _install_one() {
 
   local manifest
   manifest=$(lapt::bundle_manifest "$work_dir" "${specs[@]}") || { rm -rf "$work_dir"; lapt::warn "bundle failed for $pkg"; return 1; }
+
+  # Detection reads only src paths, so it runs on the flattened manifest; a
+  # flagged package with a working backend is re-listed in its verbatim layout.
+  local remap=0
+  if [[ -z ${LAPT_NO_REMAP:-} ]] && printf '%s\n' "$manifest" | lapt::needs_remap; then
+    _pick_backend
+    if [[ -n $_BACKEND ]]; then
+      remap=1
+      manifest=$(LAPT_VERBATIM=1 lapt::bundle_manifest "$work_dir" "${specs[@]}") || { rm -rf "$work_dir"; lapt::warn "bundle failed for $pkg"; return 1; }
+    else
+      lapt::warn "$pkg: needs path remapping, but neither bwrap nor proot works on this host; it may not work"
+    fi
+  fi
   lapt::bundle_apply "$work_dir" "$opt_dir" <<<"$manifest"
 
-  printf '%s\n' "$manifest" | lapt::needs_remap \
-    && echo "lapt: note: $pkg has compiled-in paths lapt can't serve yet; it may need path remapping"
+  if (( remap )); then
+    local view; view=$(lapt::view_prefix "${_BACKEND% *}" "${_BACKEND#* }" "$work_dir" "$opt_dir")
+    printf '%s\n' "$manifest" | lapt::wrap_top_level_bins "$work_dir" "$opt_dir" "$pkg" \
+      "$(lapt::lib_dir_list "$work_dir/usr/lib" "$opt_dir/usr/lib" "$pkg")" "$opt_dir/usr/bin" "$view"
+  fi
 
-  local wrapper_kind; wrapper_kind=$(printf '%s\n' "$manifest" | lapt::needs_wrapper "$pkg")
+  local wrapper_kind=""
+  (( remap )) || wrapper_kind=$(printf '%s\n' "$manifest" | lapt::needs_wrapper "$pkg")
   if [[ -n $wrapper_kind ]]; then
     local lib_dir="" bin_dir=""
     [[ $wrapper_kind == *lib* ]] && lib_dir=$(lapt::lib_dir_list "$work_dir/lib" "$opt_dir/lib" "$pkg")
@@ -134,6 +177,7 @@ _install_one() {
   local -A unhandled=()
   local rel _src _origin dir
   while IFS=$'\t' read -r rel _src _origin; do
+    rel=${rel#usr/}
     dir=${rel%%/*}
     case $dir in bin|lib|share) ;; *) unhandled[$dir]=1 ;; esac
   done <<<"$manifest"
@@ -175,7 +219,9 @@ cmd_expose() {
   # rows whose origin is the top-level pkg itself, never a dependency's, so
   # the dependency closure doesn't need to be re-resolved to redo exposure.
   local manifest
-  manifest=$(lapt::bundle_manifest "$(mktemp -u -d)" "$pkg"$'\t'"$version"$'\t'"$pkg") \
+  # a verbatim (remapped) package has opt/<pkg>/usr
+  manifest=$( [[ -d $opt_dir/usr ]] && export LAPT_VERBATIM=1
+    lapt::bundle_manifest "$(mktemp -u -d)" "$pkg"$'\t'"$version"$'\t'"$pkg") \
     || lapt::die "failed to compute what to expose for $pkg"
 
   printf '%s\n' "$manifest" | lapt::expose_add "$pkg" > "$opt_dir/.lapt/exposed" \
@@ -188,6 +234,19 @@ _remove_one() {
   local pkg=$1
   local opt_dir="$LAPT_HOME/opt/$pkg"
   [[ -f "$opt_dir/.lapt/version" ]] || { lapt::warn "$pkg is not installed"; return 1; }
+
+  # remapped wrappers bake in $LAPT_HOME/bin/<tool> (the remap backend)
+  local f deps=()
+  while read -r f; do
+    f=${f#"$LAPT_HOME/opt/"}; f=${f%%/*}
+    [[ $f == "$pkg" ]] || deps+=("$f")
+  done < <(grep -lF -f <(awk -F/ -v h="$LAPT_HOME" '/^bin\//{print h"/bin/"$2" "}' "$opt_dir/.lapt/exposed") \
+             "$LAPT_HOME"/opt/*/.lapt/wrap/* 2>/dev/null)
+  if (( ${#deps[@]} )); then
+    mapfile -t deps < <(printf '%s\n' "${deps[@]}" | sort -u)
+    lapt::warn "$pkg is the remap backend for: ${deps[*]} — remove those first"
+    return 1
+  fi
 
   lapt::expose_remove "$pkg" < "$opt_dir/.lapt/exposed"
   rm -rf "$opt_dir"
@@ -225,75 +284,6 @@ cmd_list() {
   return 0
 }
 
-cmd_rewrap() {
-  local pkg=$1
-  local opt_dir="$LAPT_HOME/opt/$pkg"
-  [[ -f "$opt_dir/.lapt/version" ]] || lapt::die "$pkg is not installed"
-
-  local version
-  version=$(sed -n 's/^version=//p' "$opt_dir/.lapt/version")
-
-  # Recover which of opt_dir's current bin/ files are pkg's own: a fresh
-  # bundle_manifest against just pkg's own cache entry tags the rel paths
-  # that belong to it, since a plain scan of opt_dir can't tell "pkg's own
-  # file" from "a dependency's file" once they're on disk together.
-  local own_manifest
-  own_manifest=$(lapt::bundle_manifest "$(mktemp -u -d)" "$pkg"$'\t'"$version"$'\t'"$pkg") \
-    || lapt::die "failed to recompute manifest for $pkg"
-
-  local -A own_bin=()
-  local rel src origin
-  while IFS=$'\t' read -r rel src origin; do
-    [[ $rel == bin/* ]] && own_bin[$rel]=1
-  done <<<"$own_manifest"
-
-  (( ${#own_bin[@]} > 0 )) || { echo "lapt: $pkg has no top-level bin/ files to wrap"; return 0; }
-
-  # Scan opt_dir as it stands right now (no new specs -- rewrap never
-  # fetches) and re-tag pkg's own bin/ files' origin from "existing" to
-  # $pkg, so needs_wrapper can tell them apart from a dependency's bin/
-  # files.
-  local full_manifest
-  full_manifest=$(lapt::bundle_manifest "$opt_dir") || lapt::die "failed to scan $opt_dir"
-
-  local wrap_manifest=""
-  while IFS=$'\t' read -r rel src origin; do
-    # bin/<name>.real is a wrapper artifact from a prior wrap, not real
-    # package content -- counting it as a foreign bin/ file would wrongly
-    # force a PATH export on every refresh of an already-wrapped package.
-    [[ $rel == *.real ]] && continue
-    [[ $origin == existing && -n ${own_bin[$rel]+x} ]] && origin=$pkg
-    wrap_manifest+="$rel"$'\t'"$src"$'\t'"$origin"$'\n'
-  done <<<"$full_manifest"
-
-  local wrapper_kind
-  wrapper_kind=$(printf '%s' "$wrap_manifest" | lapt::needs_wrapper "$pkg")
-  local lib_dir="" bin_dir=""
-  [[ $wrapper_kind == *lib* ]] && lib_dir=$(lapt::lib_dir_list "$opt_dir/lib" "$opt_dir/lib" "$pkg")
-  [[ $wrapper_kind == *bin* ]] && bin_dir="$opt_dir/bin"
-
-  local already_wrapped=0
-  for rel in "${!own_bin[@]}"; do
-    [[ -e "$opt_dir/$rel.real" ]] && already_wrapped=1
-  done
-
-  if (( already_wrapped )); then
-    # Refresh in place: write_wrapper only overwrites the wrapper script,
-    # never touches .real, so it's safe to call again unconditionally.
-    for rel in "${!own_bin[@]}"; do
-      [[ -e "$opt_dir/$rel.real" ]] || continue
-      lapt::write_wrapper "$opt_dir/$rel" "$opt_dir/$rel.real" "$lib_dir" "$bin_dir" "$pkg" "$opt_dir" "$opt_dir"
-    done
-    echo "lapt: refreshed $pkg's wrapper"
-  elif [[ -n $wrapper_kind ]]; then
-    printf '%s' "$wrap_manifest" | lapt::wrap_top_level_bins "$opt_dir" "$opt_dir" "$pkg" "$lib_dir" "$bin_dir"
-    echo "lapt: wrapped $pkg"
-  else
-    echo "lapt: $pkg does not need a wrapper"
-  fi
-  return 0
-}
-
 cmd_vendor() {
   (( $# > 0 )) || lapt::die "usage: lapt vendor <pkg...>"
 
@@ -303,6 +293,10 @@ cmd_vendor() {
     [[ -f "$LAPT_HOME/opt/$pkg/.lapt/version" ]] || missing+=("$pkg")
   done
   (( ${#missing[@]} == 0 )) || lapt::die "not installed: ${missing[*]} — run 'lapt install' first"
+  # remapped packages keep the verbatim usr/ layout and only work inside their view (#27)
+  for pkg in "$@"; do
+    [[ ! -d "$LAPT_HOME/opt/$pkg/usr" ]] || lapt::die "$pkg needs path remapping, which vendor doesn't support yet (see issue #27)"
+  done
 
   _lapt_pathadd_def
 
@@ -350,7 +344,6 @@ case "${1:-}" in
   expose) shift; cmd_expose "$@" ;;
   remove) shift; cmd_remove "$@" ;;
   list) shift; cmd_list "$@" ;;
-  rewrap) shift; cmd_rewrap "$@" ;;
   vendor) shift; cmd_vendor "$@" ;;
   prune) shift; cmd_prune "$@" ;;
   init) shift; cmd_init "$@" ;;

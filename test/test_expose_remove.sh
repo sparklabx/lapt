@@ -30,6 +30,22 @@ test_own_symlink_removed() {
   rm -rf "$lapt_home"
 }
 
+# a verbatim package's symlink points at its wrapper (not at the rel path) and is unlinked too
+test_wrapper_symlink_removed() {
+  local lapt_home opt; lapt_home=$(mktemp -d); opt="$lapt_home/opt/foo"
+  mkdir -p "$opt/.lapt/wrap" "$lapt_home/bin"; : > "$opt/.lapt/wrap/foo"
+  ln -s "$opt/.lapt/wrap/foo" "$lapt_home/bin/foo"
+
+  printf 'usr/bin/foo\n' | LAPT_HOME="$lapt_home" lapt::expose_remove "foo"
+
+  if [[ -L "$lapt_home/bin/foo" ]]; then
+    printf 'FAIL: expected wrapper symlink removed, still present\n'
+    fail=1
+  fi
+
+  rm -rf "$lapt_home"
+}
+
 # a symlink that now resolves into a different package's opt_dir (claimed by a later install) is left alone
 test_reclaimed_symlink_left_alone() {
   local lapt_home other; lapt_home=$(mktemp -d); other="$lapt_home/opt/other"
@@ -93,6 +109,7 @@ test_shadowed_bin_warns() {
 }
 
 test_own_symlink_removed
+test_wrapper_symlink_removed
 test_completion_symlink_removed
 test_shadowed_bin_warns
 test_reclaimed_symlink_left_alone

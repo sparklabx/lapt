@@ -98,6 +98,21 @@ test_multiple_missing_pkgs_reported_together() {
   teardown_fixture
 }
 
+# a remapped package (verbatim usr/ layout) is refused, nothing on stdout
+test_remapped_pkg_refused() {
+  setup_fixture
+  fixture_installed_pkg foo 1.0
+  mkdir -p "$HOME/.lapt/opt/foo/usr"
+
+  local out rc
+  out=$("$LAPT" vendor foo 2>/dev/null)
+  rc=$?
+  [[ $rc -ne 0 ]] || { printf 'FAIL: remapped pkg refused: expected nonzero exit\n'; fail=1; }
+  assert_eq "remapped pkg: nothing printed to stdout" "" "$out"
+
+  teardown_fixture
+}
+
 # every named package already installed: env script printed to stdout, one
 # PATH/LD_LIBRARY_PATH/CPATH/PKG_CONFIG_PATH quad per package (via the
 # dedup-guarded _lapt_pathadd helper, shared with `lapt init`'s env file),
@@ -158,6 +173,7 @@ test_resourcing_output_is_idempotent() {
 test_no_pkgs_named_errors
 test_single_missing_pkg_errors
 test_multiple_missing_pkgs_reported_together
+test_remapped_pkg_refused
 test_success_prints_env_script_in_arg_order
 test_resourcing_output_is_idempotent
 if [[ $fail -eq 0 ]]; then echo "OK"; else exit 1; fi

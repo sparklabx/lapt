@@ -189,24 +189,118 @@ test_install_happy_path_no_deps() {
   teardown_fakes
 }
 
-# binary embeds a path the package ships but the host lacks: install notes it
-test_install_notes_remap() {
-  setup_fakes
+# flagged package (its binary embeds a path the package ships but the host
+# lacks) plus the fake bwrap/proot packages remap may install
+fixture_remap_pkg() {
   fixture_leaf_pkg foo 1.0
   printf -- '-rw-r--r-- root/root 4 2024-01-01 00:00 ./usr/share/lapt-test-xyz/data\n' \
     >> "$FIXTURE_DIR/deb_contents/foo_1.0"
   mkdir -p "$FIXTURE_DIR/extract/foo_1.0/usr/share/lapt-test-xyz"
   : > "$FIXTURE_DIR/extract/foo_1.0/usr/share/lapt-test-xyz/data"
   printf 'real /usr/share/lapt-test-xyz/data' > "$FIXTURE_DIR/extract/foo_1.0/usr/bin/foo"
+}
+# fixture_tool <pkg> <bin> <exit-code>: package whose binary just exits
+fixture_tool() {
+  fixture_leaf_pkg "$1" 1.0
+  rm "$FIXTURE_DIR/extract/${1}_1.0/usr/bin/$1"
+  printf -- '-rwxr-xr-x root/root 4 2024-01-01 00:00 ./usr/bin/%s\n' "$2" > "$FIXTURE_DIR/deb_contents/${1}_1.0"
+  printf '#!/bin/sh\nexit %s\n' "$3" > "$FIXTURE_DIR/extract/${1}_1.0/usr/bin/$2"
+  chmod +x "$FIXTURE_DIR/extract/${1}_1.0/usr/bin/$2"
+}
+
+# host bwrap works: foo keeps the verbatim usr/ layout, its wrapper runs it
+# through the bwrap overlay view, and the exposed symlink points at the wrapper
+test_remap_with_host_bwrap() {
+  setup_fakes
+  fixture_remap_pkg
+  printf '#!/bin/sh\nexit 0\n' > "$FAKEBIN/hostbwrap"; chmod +x "$FAKEBIN/hostbwrap"
 
   local out rc
-  out=$(PATH="$FAKEBIN:$PATH" "$LAPT" install foo 2>&1)
+  out=$(LAPT_HOST_BWRAP="$FAKEBIN/hostbwrap" PATH="$FAKEBIN:$PATH" "$LAPT" install foo 2>&1)
   rc=$?
-  assert_exit0 "install still exits 0" "$rc"
+  local opt_dir="$HOME/.lapt/opt/foo"
+
+  assert_exit0 "remapped install exits 0: $out" "$rc"
+  assert_eq "verbatim usr/ layout" "real /usr/share/lapt-test-xyz/data" "$(cat "$opt_dir/usr/bin/foo" 2>/dev/null)"
+  [[ -e $opt_dir/bin ]] && { printf 'FAIL: verbatim package must not be flattened\n'; fail=1; }
+  assert_eq "wrapper runs foo through the bwrap overlay" \
+    "$(printf '#!/bin/sh\nexport LD_LIBRARY_PATH="%s/usr/lib:$LD_LIBRARY_PATH"\nexport PATH="%s/usr/bin:$PATH"\nexec %s --bind / / --dev-bind /dev /dev --overlay-src /usr --overlay-src %s/usr --ro-overlay /usr "/usr/bin/foo" "$@"' \
+      "$opt_dir" "$opt_dir" "$FAKEBIN/hostbwrap" "$opt_dir")" \
+    "$(cat "$opt_dir/.lapt/wrap/foo" 2>/dev/null)"
+  assert_eq "exposed symlink points at the wrapper" "$opt_dir/.lapt/wrap/foo" "$(readlink "$HOME/.lapt/bin/foo" 2>/dev/null)"
+
+  teardown_fakes
+}
+
+# host bwrap and lapt's own bwrap both fail: the lapt-installed bubblewrap is
+# removed again and proot is used, binding only what the host lacks
+test_remap_falls_back_to_proot() {
+  setup_fakes
+  fixture_remap_pkg
+  printf '#!/bin/sh\nexit 1\n' > "$FAKEBIN/hostbwrap"; chmod +x "$FAKEBIN/hostbwrap"
+  fixture_tool bubblewrap bwrap 1
+  fixture_tool proot proot 0
+
+  local out rc
+  out=$(LAPT_HOST_BWRAP="$FAKEBIN/hostbwrap" PATH="$FAKEBIN:$PATH" "$LAPT" install foo 2>&1)
+  rc=$?
+  local opt_dir="$HOME/.lapt/opt/foo"
+
+  assert_exit0 "proot-remapped install exits 0: $out" "$rc"
+  [[ -e $HOME/.lapt/opt/bubblewrap ]] && { printf 'FAIL: failing bubblewrap must be removed again\n'; fail=1; }
+  assert_eq "wrapper runs foo through proot with host-missing binds" \
+    "$(printf '#!/bin/sh\nexport LD_LIBRARY_PATH="%s/usr/lib:$LD_LIBRARY_PATH"\nexport PATH="%s/usr/bin:$PATH"\nexec env PROOT_NO_SECCOMP=1 %s/.lapt/bin/proot -b %s/usr/bin/foo:/usr/bin/foo -b %s/usr/share/lapt-test-xyz:/usr/share/lapt-test-xyz "/usr/bin/foo" "$@"' \
+      "$opt_dir" "$opt_dir" "$HOME" "$opt_dir" "$opt_dir")" \
+    "$(cat "$opt_dir/.lapt/wrap/foo" 2>/dev/null)"
+
+  teardown_fakes
+}
+
+# the system already has bubblewrap (but it fails here): nothing is installed
+# or warned about for it, and proot takes over
+test_remap_system_bubblewrap_then_proot() {
+  setup_fakes
+  fixture_remap_pkg
+  printf '#!/bin/sh\nexit 1\n' > "$FAKEBIN/hostbwrap"; chmod +x "$FAKEBIN/hostbwrap"
+  fixture_tool bubblewrap bwrap 1
+  echo 1.0 > "$FIXTURE_DIR/dpkg_status/bubblewrap"
+  fixture_tool proot proot 0
+
+  local out rc
+  out=$(LAPT_HOST_BWRAP="$FAKEBIN/hostbwrap" PATH="$FAKEBIN:$PATH" "$LAPT" install foo 2>&1)
+  rc=$?
+
+  assert_exit0 "install exits 0: $out" "$rc"
   case $out in
-    *"lapt: note: foo has compiled-in paths"*) ;;
-    *) printf 'FAIL: %s\n  expected remap note, got: %s\n' "remap note" "$out"; fail=1 ;;
+    *"is not installed"*) printf 'FAIL: unexpected "is not installed" warning: %s\n' "$out"; fail=1 ;;
   esac
+  [[ -e $HOME/.lapt/opt/bubblewrap ]] && { printf 'FAIL: system bubblewrap must not be installed by lapt\n'; fail=1; }
+  grep -q "$HOME/.lapt/bin/proot" "$HOME/.lapt/opt/foo/.lapt/wrap/foo" 2>/dev/null \
+    || { printf 'FAIL: wrapper should use proot\n'; fail=1; }
+
+  teardown_fakes
+}
+
+# no backend works: warn, and fall back to the flattened layout and no wrapper
+test_remap_without_backend_warns_and_flattens() {
+  setup_fakes
+  fixture_remap_pkg
+  printf '#!/bin/sh\nexit 1\n' > "$FAKEBIN/hostbwrap"; chmod +x "$FAKEBIN/hostbwrap"
+  fixture_tool bubblewrap bwrap 1
+  fixture_tool proot proot 1
+
+  local out rc
+  out=$(LAPT_HOST_BWRAP="$FAKEBIN/hostbwrap" PATH="$FAKEBIN:$PATH" "$LAPT" install foo 2>&1)
+  rc=$?
+  local opt_dir="$HOME/.lapt/opt/foo"
+
+  assert_exit0 "install still exits 0: $out" "$rc"
+  case $out in
+    *"foo: needs path remapping, but neither bwrap nor proot works"*) ;;
+    *) printf 'FAIL: %s\n  expected remap warning, got: %s\n' "remap warning" "$out"; fail=1 ;;
+  esac
+  assert_eq "flattened layout" "real /usr/share/lapt-test-xyz/data" "$(cat "$opt_dir/bin/foo" 2>/dev/null)"
+  [[ -e $HOME/.lapt/opt/proot || -e $HOME/.lapt/opt/bubblewrap ]] && { printf 'FAIL: failing backends must be removed again\n'; fail=1; }
 
   teardown_fakes
 }
@@ -297,8 +391,8 @@ test_unsatisfied_dep_is_fetched_and_bundled() {
 }
 
 # non-top-level dep contributes a runtime lib/: a wrapper is generated at
-# opt/<pkg>/bin/<pkg> (the exposed path), the real binary moves to
-# opt/<pkg>/bin/<pkg>.real, and the wrapper prepends LD_LIBRARY_PATH
+# opt/<pkg>/.lapt/wrap/<pkg>, the real binary stays at opt/<pkg>/bin/<pkg>,
+# and the wrapper prepends LD_LIBRARY_PATH
 test_lib_dep_triggers_wrapper() {
   setup_fakes
   fixture_leaf_pkg foo 1.0
@@ -315,11 +409,11 @@ test_lib_dep_triggers_wrapper() {
   local opt_dir="$HOME/.lapt/opt/foo"
 
   assert_exit0 "wrapper-needed install exits 0: $out" "$rc"
-  assert_eq "real binary moved aside" "real" "$(cat "$opt_dir/bin/foo.real" 2>/dev/null)"
-  assert_eq "wrapper written at the exposed path" \
-    "$(printf '#!/bin/sh\nexport LD_LIBRARY_PATH="%s:$LD_LIBRARY_PATH"\nexec "%s" "$@"' "$opt_dir/lib" "$opt_dir/bin/foo.real")" \
-    "$(cat "$opt_dir/bin/foo" 2>/dev/null)"
-  assert_eq "exposed symlink resolves through the wrapper" "$opt_dir/bin/foo" "$(readlink -f "$HOME/.lapt/bin/foo" 2>/dev/null)"
+  assert_eq "real binary stays" "real" "$(cat "$opt_dir/bin/foo" 2>/dev/null)"
+  assert_eq "wrapper written under .lapt/wrap" \
+    "$(printf '#!/bin/sh\nexport LD_LIBRARY_PATH="%s:$LD_LIBRARY_PATH"\nexec "%s" "$@"' "$opt_dir/lib" "$opt_dir/bin/foo")" \
+    "$(cat "$opt_dir/.lapt/wrap/foo" 2>/dev/null)"
+  assert_eq "exposed symlink points at the wrapper" "$opt_dir/.lapt/wrap/foo" "$(readlink "$HOME/.lapt/bin/foo" 2>/dev/null)"
 
   teardown_fakes
 }
@@ -346,8 +440,8 @@ test_foreign_bin_dep_triggers_wrapper() {
   assert_exit0 "foreign-bin install exits 0: $out" "$rc"
   assert_eq "dependency's own binary bundled, not exposed" "helper" "$(cat "$opt_dir/bin/helper" 2>/dev/null)"
   assert_eq "wrapper prepends PATH, not LD_LIBRARY_PATH" \
-    "$(printf '#!/bin/sh\nexport PATH="%s:$PATH"\nexec "%s" "$@"' "$opt_dir/bin" "$opt_dir/bin/foo.real")" \
-    "$(cat "$opt_dir/bin/foo" 2>/dev/null)"
+    "$(printf '#!/bin/sh\nexport PATH="%s:$PATH"\nexec "%s" "$@"' "$opt_dir/bin" "$opt_dir/bin/foo")" \
+    "$(cat "$opt_dir/.lapt/wrap/foo" 2>/dev/null)"
   if [[ -e "$HOME/.lapt/bin/helper" ]]; then
     printf 'FAIL: %s\n  expected dependency binary never exposed, found a symlink\n' "dependency binary stays unexposed"
     fail=1
@@ -487,65 +581,6 @@ test_non_usr_content_is_bundled_and_noticed() {
   teardown_fakes
 }
 
-# pkgenv/file (checked into the repo) forces a wrapper even though "file"
-# has no lib/ and no foreign bin/ of its own -- otherwise the entry would be
-# dead code in the common case (see docs/adr/0015). The wrapper also
-# exports MAGIC, resolved to file's own bundled share/misc/magic.mgc (the
-# real package ships share/misc/magic itself as a dangling symlink, so
-# pkgenv/file points at the compiled .mgc that actually exists).
-test_pkgenv_entry_forces_wrapper_with_no_lib_or_foreign_bin() {
-  setup_fakes
-  printf '%s\n' "file" > "$FIXTURE_DIR/closure/file"
-  printf '%s' "1.0" > "$FIXTURE_DIR/candidate/file"
-  printf -- '-rwxr-xr-x root/root 4 2024-01-01 00:00 ./usr/bin/file\n-rw-r--r-- root/root 4 2024-01-01 00:00 ./usr/share/misc/magic.mgc\n' \
-    > "$FIXTURE_DIR/deb_contents/file_1.0"
-  mkdir -p "$FIXTURE_DIR/extract/file_1.0/usr/bin" "$FIXTURE_DIR/extract/file_1.0/usr/share/misc"
-  printf 'real' > "$FIXTURE_DIR/extract/file_1.0/usr/bin/file"
-  printf 'magic' > "$FIXTURE_DIR/extract/file_1.0/usr/share/misc/magic.mgc"
-
-  local out rc
-  out=$(PATH="$FAKEBIN:$PATH" "$LAPT" install file 2>&1)
-  rc=$?
-  local opt_dir="$HOME/.lapt/opt/file"
-
-  assert_exit0 "pkgenv-forced install exits 0: $out" "$rc"
-  assert_eq "real binary moved aside" "real" "$(cat "$opt_dir/bin/file.real" 2>/dev/null)"
-  assert_eq "wrapper exports MAGIC resolved under opt_dir" \
-    "$(printf '#!/bin/sh\nexport MAGIC="%s/share/misc/magic.mgc"\nexec "%s" "$@"' "$opt_dir" "$opt_dir/bin/file.real")" \
-    "$(cat "$opt_dir/bin/file" 2>/dev/null)"
-
-  teardown_fakes
-}
-
-# pkgenv/bison declares both BISON_PKGDATADIR and M4; here bison's dependency
-# m4 is system-satisfied (skipped, never bundled -- see
-# test_system_satisfied_dep_is_skipped above), so bin/m4 never lands in
-# opt/bison. The M4 export line is skipped, not exported pointing at a
-# nonexistent file.
-test_pkgenv_entry_skips_line_for_unresolvable_path() {
-  setup_fakes
-  printf 'bison\n  Depends: m4\nm4\n' > "$FIXTURE_DIR/closure/bison"
-  printf '%s' "1.0" > "$FIXTURE_DIR/candidate/bison"
-  printf '%s' "1.0" > "$FIXTURE_DIR/dpkg_status/m4"
-  printf -- '-rwxr-xr-x root/root 4 2024-01-01 00:00 ./usr/bin/bison\n-rw-r--r-- root/root 4 2024-01-01 00:00 ./usr/share/bison/m4sugar.m4\n' \
-    > "$FIXTURE_DIR/deb_contents/bison_1.0"
-  mkdir -p "$FIXTURE_DIR/extract/bison_1.0/usr/bin" "$FIXTURE_DIR/extract/bison_1.0/usr/share/bison"
-  printf 'real' > "$FIXTURE_DIR/extract/bison_1.0/usr/bin/bison"
-  printf 'sugar' > "$FIXTURE_DIR/extract/bison_1.0/usr/share/bison/m4sugar.m4"
-
-  local out rc
-  out=$(PATH="$FAKEBIN:$PATH" "$LAPT" install bison 2>&1)
-  rc=$?
-  local opt_dir="$HOME/.lapt/opt/bison"
-
-  assert_exit0 "bison install exits 0: $out" "$rc"
-  assert_eq "wrapper exports BISON_PKGDATADIR only, M4 line skipped" \
-    "$(printf '#!/bin/sh\nexport BISON_PKGDATADIR="%s/share/bison"\nexec "%s" "$@"' "$opt_dir" "$opt_dir/bin/bison.real")" \
-    "$(cat "$opt_dir/bin/bison" 2>/dev/null)"
-
-  teardown_fakes
-}
-
 # packages that ship private libs at lib/<pkg>/ -- Debian policy's recommended
 # /usr/lib/<package-name>/ convention for support files not meant to be
 # invoked/linked by anything outside the package. LD_LIBRARY_PATH must list
@@ -568,10 +603,10 @@ test_private_lib_pkg_subdir_included_in_ld_library_path() {
   local opt_dir="$HOME/.lapt/opt/scanmem"
 
   assert_exit0 "private-lib-subdir install exits 0: $out" "$rc"
-  assert_eq "real binary moved aside" "real" "$(cat "$opt_dir/bin/scanmem.real" 2>/dev/null)"
+  assert_eq "real binary stays" "real" "$(cat "$opt_dir/bin/scanmem" 2>/dev/null)"
   assert_eq "wrapper's LD_LIBRARY_PATH lists both lib/ and lib/scanmem" \
-    "$(printf '#!/bin/sh\nexport LD_LIBRARY_PATH="%s/lib:%s/lib/scanmem:$LD_LIBRARY_PATH"\nexec "%s" "$@"' "$opt_dir" "$opt_dir" "$opt_dir/bin/scanmem.real")" \
-    "$(cat "$opt_dir/bin/scanmem" 2>/dev/null)"
+    "$(printf '#!/bin/sh\nexport LD_LIBRARY_PATH="%s/lib:%s/lib/scanmem:$LD_LIBRARY_PATH"\nexec "%s" "$@"' "$opt_dir" "$opt_dir" "$opt_dir/bin/scanmem")" \
+    "$(cat "$opt_dir/.lapt/wrap/scanmem" 2>/dev/null)"
 
   teardown_fakes
 }
@@ -580,7 +615,10 @@ test_already_installed_is_noop
 test_system_installed_is_noop
 test_library_only_install_succeeds_and_rewrites_pc
 test_install_happy_path_no_deps
-test_install_notes_remap
+test_remap_with_host_bwrap
+test_remap_falls_back_to_proot
+test_remap_system_bubblewrap_then_proot
+test_remap_without_backend_warns_and_flattens
 test_install_runs_mandb
 test_system_satisfied_dep_is_skipped
 test_non_usr_content_is_bundled_and_noticed
@@ -592,7 +630,5 @@ test_partial_failure_leaves_no_opt_dir
 test_exposure_collision_after_mv_keeps_opt_dir
 test_multiple_pkgs_all_succeed
 test_multiple_pkgs_partial_failure_still_installs_rest
-test_pkgenv_entry_forces_wrapper_with_no_lib_or_foreign_bin
-test_pkgenv_entry_skips_line_for_unresolvable_path
 test_private_lib_pkg_subdir_included_in_ld_library_path
 if [[ $fail -eq 0 ]]; then echo "OK"; else exit 1; fi

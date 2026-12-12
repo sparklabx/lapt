@@ -27,6 +27,22 @@ test_top_level_bin_file_exposed() {
   rm -rf "$lapt_home"
 }
 
+# verbatim (usr/-prefixed) bins and man pages expose like flattened ones; a bin
+# with a wrapper links to the wrapper
+test_verbatim_rels_exposed() {
+  local lapt_home opt; lapt_home=$(mktemp -d); opt="$lapt_home/opt/foo"
+  mkdir -p "$opt/usr/bin" "$opt/.lapt/wrap" "$opt/usr/share/man/man1"
+  : > "$opt/usr/bin/foo"; : > "$opt/.lapt/wrap/foo"; : > "$opt/usr/share/man/man1/foo.1"
+
+  local out
+  out=$(printf 'usr/bin/foo\t-\tfoo\nusr/share/man/man1/foo.1\t-\tfoo\n' | LAPT_HOME="$lapt_home" lapt::expose_add "foo")
+  assert_eq "printed rel paths" "$(printf 'usr/bin/foo\nusr/share/man/man1/foo.1')" "$out"
+  assert_eq "bin links to wrapper" "$opt/.lapt/wrap/foo" "$(readlink "$lapt_home/bin/foo")"
+  assert_eq "man page linked" "$opt/usr/share/man/man1/foo.1" "$(readlink "$lapt_home/share/man/man1/foo.1")"
+
+  rm -rf "$lapt_home"
+}
+
 # a dependency's own bin/ file (origin != top-level pkg) is not exposed
 test_dependency_file_not_exposed() {
   local lapt_home opt; lapt_home=$(mktemp -d); opt="$lapt_home/opt/foo"
@@ -185,6 +201,7 @@ test_already_exposed_symlink_alias_row_is_left_alone() {
 }
 
 test_top_level_bin_file_exposed
+test_verbatim_rels_exposed
 test_dependency_file_not_exposed
 test_non_exposable_category_not_exposed
 test_bash_completion_exposed_to_xdg
