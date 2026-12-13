@@ -9,7 +9,8 @@ lapt::fetch_deb() {
   (cd "$3" && apt-get download "$1=$2") || { echo "lapt: error: apt-get download failed for $1=$2" >&2; return 1; }
 }
 
-lapt::extract_deb() { dpkg -x "$1" "$2"; }
+# Control files (postinst) land in <dest>/DEBIAN, which bundle_manifest skips.
+lapt::extract_deb() { dpkg -x "$1" "$2" && dpkg -e "$1" "$2/DEBIAN"; }
 
 # name -> newline-separated "op version" constraints the closure places on it
 declare -gA LAPT_CONSTRAINTS=()

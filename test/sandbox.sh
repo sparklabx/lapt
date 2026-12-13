@@ -12,7 +12,8 @@ if [ -n "${SANDBOX_CONFINED:-}" ]; then sec=""; pre=""; else
   sec="--security-opt seccomp=unconfined --security-opt apparmor=unconfined"; pre=bubblewrap
 fi
 
-exec docker run --rm $tty $sec \
+# --tmpfs /tmp: bwrap overlay upper/work dirs (postinst fake root) can't live on Docker's overlayfs
+exec docker run --rm $tty $sec --tmpfs /tmp:exec,mode=1777 \
   -v "$ROOT:/lapt:ro" -e DEBIAN_FRONTEND=noninteractive \
   debian:trixie \
   bash -c 'apt-get update -qq && apt-get install -qq -y '"$pre"' >/dev/null \
