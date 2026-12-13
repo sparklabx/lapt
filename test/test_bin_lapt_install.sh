@@ -611,7 +611,41 @@ test_private_lib_pkg_subdir_included_in_ld_library_path() {
   teardown_fakes
 }
 
+# a postinst that registers an alternative: the link lands in opt/<pkg>/bin and
+# is exposed; the fake bwrap just runs the trailing postinst command on the host
+test_postinst_alternative_is_linked_and_exposed() {
+  setup_fakes
+  fixture_leaf_pkg foo 1.0
+  mkdir -p "$FIXTURE_DIR/extract/foo_1.0/DEBIAN"
+  printf '#!/bin/sh\nupdate-alternatives --install /usr/bin/bar bar /usr/bin/foo 50\nsystemctl enable x\n' \
+    > "$FIXTURE_DIR/extract/foo_1.0/DEBIAN/postinst"
+  printf '#!/bin/bash\nwhile [[ $# -gt 0 && $1 != env ]]; do shift; done\n"$@"\n' > "$FAKEBIN/hostbwrap"
+  chmod +x "$FAKEBIN/hostbwrap"
+
+  local out rc
+  out=$(LAPT_HOST_BWRAP="$FAKEBIN/hostbwrap" PATH="$FAKEBIN:$PATH" "$LAPT" install foo 2>&1)
+  rc=$?
+  local opt_dir="$HOME/.lapt/opt/foo"
+
+  assert_exit0 "install exits 0: $out" "$rc"
+  assert_eq "link in opt/foo/bin" "foo" "$(readlink "$opt_dir/bin/bar" 2>/dev/null)"
+  assert_eq "link exposed" "$opt_dir/bin/bar" "$(readlink "$HOME/.lapt/bin/bar" 2>/dev/null)"
+  assert_eq "DEBIAN not bundled" "" "$(find "$opt_dir" -name 'postinst' 2>/dev/null)"
+  case $out in
+    *"foo: postinst skipped: service enable"*) ;;
+    *) printf 'FAIL: expected skip note, got: %s\n' "$out"; fail=1 ;;
+  esac
+
+  # lapt expose re-exposes the alternative too
+  rm "$HOME/.lapt/bin/bar"
+  PATH="$FAKEBIN:$PATH" "$LAPT" expose foo >/dev/null 2>&1
+  assert_eq "expose restores link" "$opt_dir/bin/bar" "$(readlink "$HOME/.lapt/bin/bar" 2>/dev/null)"
+
+  teardown_fakes
+}
+
 test_already_installed_is_noop
+test_postinst_alternative_is_linked_and_exposed
 test_system_installed_is_noop
 test_library_only_install_succeeds_and_rewrites_pc
 test_install_happy_path_no_deps

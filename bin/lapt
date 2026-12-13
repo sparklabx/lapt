@@ -8,6 +8,7 @@ ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 . "$ROOT/lib/state.sh"
 . "$ROOT/lib/cache.sh"
 . "$ROOT/lib/remap.sh"
+. "$ROOT/lib/maint.sh"
 
 lapt::die() { echo "lapt: $*" >&2; exit 1; }
 lapt::warn() { echo "lapt: $*" >&2; }
@@ -160,6 +161,16 @@ _install_one() {
     printf '%s\n' "$manifest" | lapt::wrap_top_level_bins "$work_dir" "$opt_dir" "$pkg" "$lib_dir" "$bin_dir"
   fi
 
+  # postinst's alternatives (ADR-0020); old cache entries lack DEBIAN/ and skip this.
+  # LAPT_NO_REMAP marks installing a backend tool itself, which must not need a backend.
+  if [[ -f $cache_path/DEBIAN/postinst && -z ${LAPT_NO_REMAP:-} ]]; then
+    _pick_backend
+    local alt_rows
+    alt_rows=$(lapt::postinst_links "$pkg" "$cache_path" "${_BACKEND% *}" "${_BACKEND#* }" \
+      | lapt::alt_link "$work_dir" "$opt_dir" "$pkg" "$remap")
+    [[ -z $alt_rows ]] || manifest+=$'\n'"$alt_rows"
+  fi
+
   lapt::version_write "$work_dir" "$version"
 
   mv "$work_dir" "$opt_dir"
@@ -223,6 +234,10 @@ cmd_expose() {
   manifest=$( [[ -d $opt_dir/usr ]] && export LAPT_VERBATIM=1
     lapt::bundle_manifest "$(mktemp -u -d)" "$pkg"$'\t'"$version"$'\t'"$pkg") \
     || lapt::die "failed to compute what to expose for $pkg"
+  # postinst alternatives aren't in the cache entry
+  if [[ -f $opt_dir/.lapt/alternatives ]]; then
+    manifest+=$'\n'$(while IFS= read -r rel; do printf '%s\t%s\t%s\n' "$rel" "$opt_dir/$rel" "$pkg"; done < "$opt_dir/.lapt/alternatives")
+  fi
 
   printf '%s\n' "$manifest" | lapt::expose_add "$pkg" > "$opt_dir/.lapt/exposed" \
     || echo "lapt: $pkg still has files that could not be exposed (see warnings above) -- fix the collisions and run 'lapt expose $pkg' again"

@@ -31,6 +31,7 @@ setup_fakes() {
 EOF
   cat > "$FAKEBIN/dpkg" <<'EOF'
 #!/usr/bin/env bash
+[[ $1 == -e ]] && exit 0
 if [[ $1 == -x ]]; then
   mkdir -p "$3"
   cp -r "$FIXTURE_DIR/extract/$FIXTURE_KEY/." "$3/"
