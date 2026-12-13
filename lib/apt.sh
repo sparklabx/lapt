@@ -73,7 +73,7 @@ lapt::pick_candidate() {
   local name candidate
   for name in "${names[@]}"; do
     candidate=$(apt-cache policy "$name" 2>/dev/null | sed -n 's/^  Candidate: //p')
-    [[ -n $candidate ]] || continue
+    [[ -n $candidate && $candidate != '(none)' ]] || continue
     printf '%s %s\n' "$name" "$candidate"
     return 0
   done

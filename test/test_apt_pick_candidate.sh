@@ -95,8 +95,28 @@ test_or_group_prefers_first_listed_when_both_known() {
   teardown_fakes
 }
 
+# 'Candidate: (none)' (e.g. a purely virtual package) is not a version:
+# skipped alone, and skipped in favour of a later alternative in an OR-group
+test_none_candidate_is_skipped() {
+  setup_fakes
+  fixture_candidate mail-transport-agent '(none)'
+  fixture_candidate postfix 3.7
+
+  local out rc
+  out=$(PATH="$FAKEBIN:$PATH" lapt::pick_candidate mail-transport-agent)
+  rc=$?
+  assert_eq "(none) alone: no output" "" "$out"
+  assert_eq "(none) alone: exits 1" "1" "$rc"
+
+  out=$(PATH="$FAKEBIN:$PATH" lapt::pick_candidate 'mail-transport-agent|postfix')
+  assert_eq "(none) skipped in OR-group" "postfix 3.7" "$out"
+
+  teardown_fakes
+}
+
 test_single_name_with_candidate_is_picked
 test_unknown_name_is_not_picked
+test_none_candidate_is_skipped
 test_or_group_picks_first_alternative_with_a_candidate
 test_or_group_prefers_first_listed_when_both_known
 if [[ $fail -eq 0 ]]; then echo "OK"; else exit 1; fi
