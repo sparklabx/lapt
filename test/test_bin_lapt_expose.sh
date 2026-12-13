@@ -53,6 +53,7 @@ case $1 in
     mkdir -p "$3"
     cp -r "$FIXTURE_DIR/extract/$key/." "$3/"
     ;;
+  -e) mkdir -p "$3" ;;
   --compare-versions)
     exec /usr/bin/dpkg "$@"
     ;;

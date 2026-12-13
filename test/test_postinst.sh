@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Tests for lib/maint.sh: alt_parse, alt_scan, maint_note, postinst_links
+# Tests for lib/postinst.sh: alt_parse, alt_scan, postinst_note, postinst_links
 # (no-backend and failing-backend fallbacks, via fake bwrap) and alt_link.
 set -u
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 . "$ROOT/lib/remap.sh"
-. "$ROOT/lib/maint.sh"
+. "$ROOT/lib/wrap.sh"
+. "$ROOT/lib/postinst.sh"
 
 fail=0
 assert_eq() {
@@ -43,9 +44,9 @@ assert_eq "alt_scan" \
 "$(printf '/usr/bin/a\t/usr/bin/a.real\n/usr/bin/a2\t/usr/bin/a.real')" \
 "$(lapt::alt_scan "$T/postinst" | lapt::alt_parse)"
 
-assert_eq "maint_note in call order, de-duplicated" "service enable, user creation" \
-  "$(printf 'systemctl\ndeb-systemd-helper\nadduser\n' | lapt::maint_note)"
-assert_eq "maint_note empty" "" "$(printf '' | lapt::maint_note)"
+assert_eq "postinst_note in call order, de-duplicated" "service enable, user creation" \
+  "$(printf 'systemctl\ndeb-systemd-helper\nadduser\n' | lapt::postinst_note)"
+assert_eq "postinst_note empty" "" "$(printf '' | lapt::postinst_note)"
 
 mkdir -p "$T/cache/DEBIAN"; cp "$T/postinst" "$T/cache/DEBIAN/postinst"
 assert_eq "no backend: text scan only" "$(printf '/usr/bin/a\t/usr/bin/a.real\n/usr/bin/a2\t/usr/bin/a.real')" \
@@ -77,20 +78,26 @@ assert_eq "failure: recorded + text scan, de-duplicated" \
 
 # alt_link: relative symlink, wrapper copy, rows; existing names and missing targets skipped
 W=$T/work; mkdir -p "$W/bin" "$W/.lapt/wrap"
-: > "$W/bin/t.db"; : > "$W/bin/own"; echo wrap > "$W/.lapt/wrap/t.db"
+: > "$W/bin/t.db"; : > "$W/bin/own"
+lapt::write_wrapper "$W/.lapt/wrap/t.db" /opt/p/bin/t.db /opt/p/lib ""
 rows=$(printf '/usr/bin/t\t/usr/bin/t.db\n/usr/bin/own\t/usr/bin/t.db\n/usr/bin/gone\t/usr/bin/nope\n' \
   | lapt::alt_link "$W" /opt/p p 0)
 assert_eq "alt_link rows" "$(printf 'bin/t\t/opt/p/bin/t\tp')" "$rows"
 assert_eq "alt_link symlink" "t.db" "$(readlink "$W/bin/t")"
-assert_eq "alt_link wrapper copy" "wrap" "$(cat "$W/.lapt/wrap/t")"
+# the copy execs the link, so argv[0] is "t" (multi-call binaries dispatch on it)
+assert_eq "alt_link wrapper copy execs the link" "$(sed 's|bin/t.db"|bin/t"|' "$W/.lapt/wrap/t.db")" "$(cat "$W/.lapt/wrap/t")"
 assert_eq "alt_link records" "bin/t" "$(cat "$W/.lapt/alternatives")"
 
-V=$T/verb; mkdir -p "$V/usr/bin"; : > "$V/usr/bin/t.db"
+V=$T/verb; mkdir -p "$V/usr/bin" "$V/.lapt/wrap"; : > "$V/usr/bin/t.db"
 mkdir -p "$V/usr/sbin"; : > "$V/usr/sbin/s.db"
+lapt::write_wrapper "$V/.lapt/wrap/t.db" /usr/bin/t.db "" "" "env PROOT_NO_SECCOMP=1 /x/proot -b /opt/p/usr/bin/t.db:/usr/bin/t.db"
 rows=$(printf '/usr/bin/t\t/usr/bin/t.db\n/usr/sbin/s\t/usr/sbin/s.db\n' | lapt::alt_link "$V" /opt/p p 1)
 assert_eq "alt_link verbatim rows (sbin link lands in usr/bin)" \
   "$(printf 'usr/bin/t\t/opt/p/usr/bin/t\tp\nusr/bin/s\t/opt/p/usr/bin/s\tp')" "$rows"
 assert_eq "alt_link sbin target path" "../sbin/s.db" "$(readlink "$V/usr/bin/s")"
+assert_eq "alt_link proot wrapper copy binds and execs the link" \
+  'exec env PROOT_NO_SECCOMP=1 /x/proot -b /opt/p/usr/bin/t.db:/usr/bin/t.db -b /opt/p/usr/bin/t:/usr/bin/t "/usr/bin/t" "$@"' \
+  "$(tail -1 "$V/.lapt/wrap/t")"
 
 rm -rf "$T"
 if [[ $fail -eq 0 ]]; then echo "OK"; else exit 1; fi

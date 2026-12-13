@@ -28,7 +28,7 @@ lapt::alt_scan() {
 }
 
 # Stub names (one per line, in call order) on stdin -> "service enable, user creation"
-lapt::maint_note() {
+lapt::postinst_note() {
   awk '
     BEGIN { split("adduser addgroup systemd-sysusers", a); for (k in a) w[a[k]] = "user creation"
       split("systemctl deb-systemd-helper deb-systemd-invoke invoke-rc.d update-rc.d", a); for (k in a) w[a[k]] = "service enable"
@@ -43,10 +43,10 @@ lapt::maint_note() {
     END { if (out != "") print out }'
 }
 
-# lapt::maint_run <bwrap|proot> <tool> <script> <cache_path> <dir>
+# lapt::postinst_run <bwrap|proot> <tool> <script> <cache_path> <dir>
 # Runs the script as `postinst configure ""` in a throwaway view of the host.
 # Writes <dir>/alts (update-alternatives calls) and <dir>/calls (other stubs called).
-lapt::maint_run() {
+lapt::postinst_run() {
   local backend=$1 tool=$2 script=$3 cache=$4 d=$5 n r
   mkdir -p "$d/stubs" "$d/root/tmp"
   : > "$d/alts"; : > "$d/calls"
@@ -93,9 +93,9 @@ lapt::postinst_links() {
   [[ -f $script ]] || return 0
   if [[ -z $backend ]]; then lapt::alt_scan "$script" | lapt::alt_parse; return 0; fi
   d=$(mktemp -d) || return 0
-  lapt::maint_run "$backend" "$tool" "$script" "$cache" "$d" || rc=$?
+  lapt::postinst_run "$backend" "$tool" "$script" "$cache" "$d" || rc=$?
   { cat "$d/alts"; (( rc == 0 )) || lapt::alt_scan "$script"; } | lapt::alt_parse
-  note=$(lapt::maint_note < "$d/calls")
+  note=$(lapt::postinst_note < "$d/calls")
   [[ -z $note ]] || echo "lapt: $pkg: postinst skipped: $note" >&2
   # overlay workdirs are mode 000
   find "$d" -type d -exec chmod u+rwx {} \; 2>/dev/null; rm -rf "$d"
@@ -111,9 +111,21 @@ lapt::alt_link() {
     [[ -e $work_dir/$trel && ! -e $work_dir/$lrel && ! -L $work_dir/$lrel ]] || continue
     mkdir -p "$work_dir/${lrel%/*}" "$work_dir/.lapt"
     ln -s "$(realpath -m --relative-to="$work_dir/${lrel%/*}" "$work_dir/$trel")" "$work_dir/$lrel"
-    # the target's wrapper (library paths, remap view) serves the new name too
-    [[ ${trel#usr/} == bin/* && -f $work_dir/.lapt/wrap/${trel##*/} ]] \
-      && cp "$work_dir/.lapt/wrap/${trel##*/}" "$work_dir/.lapt/wrap/${lrel##*/}"
+    # the target's wrapper (library paths, remap view) serves the new name too, but
+    # execs the link so argv[0] is the alternative's name (view, not vim.basic)
+    local w=$work_dir/.lapt/wrap from to body
+    if [[ ${trel#usr/} == bin/* && -f $w/${trel##*/} ]]; then
+      if (( verbatim )); then
+        from="\"/$trel\"" to="\"/$lrel\""
+        # proot binds are per path and baked in; the new link needs its own
+        grep -q PROOT_NO_SECCOMP "$w/${trel##*/}" && to="-b $(printf %q "$opt_dir/$lrel:/$lrel") $to"
+      else
+        from="\"$opt_dir/$trel\"" to="\"$opt_dir/$lrel\""
+      fi
+      body=$(<"$w/${trel##*/}")
+      printf '%s\n' "${body/"$from"/"$to"}" > "$w/${lrel##*/}"
+      chmod +x "$w/${lrel##*/}"
+    fi
     echo "$lrel" >> "$work_dir/.lapt/alternatives"
     printf '%s\t%s\t%s\n' "$lrel" "$opt_dir/$lrel" "$pkg"
   done

@@ -31,7 +31,7 @@ setup_fakes() {
 EOF
   cat > "$FAKEBIN/dpkg" <<'EOF'
 #!/usr/bin/env bash
-[[ $1 == -e ]] && exit 0
+[[ $1 == -e ]] && { mkdir -p "$3"; echo ctl > "$3/control"; exit 0; }
 if [[ $1 == -x ]]; then
   mkdir -p "$3"
   cp -r "$FIXTURE_DIR/extract/$FIXTURE_KEY/." "$3/"
@@ -50,7 +50,7 @@ teardown_fakes() {
 test_already_cached_is_noop() {
   setup_fakes
   local entry; entry=$(lapt::cache_entry_path foo 1.0)
-  mkdir -p "$entry/usr/bin"
+  mkdir -p "$entry/usr/bin" "$entry/DEBIAN"
   printf 'already here' > "$entry/usr/bin/foo"
 
   local rc
@@ -58,6 +58,24 @@ test_already_cached_is_noop() {
   rc=$?
   assert_eq "no-op exits 0" "0" "$rc"
   assert_eq "existing content untouched" "already here" "$(cat "$entry/usr/bin/foo")"
+  assert_eq "nothing fetched" "" "$(ls "$entry/DEBIAN")"
+
+  teardown_fakes
+}
+
+# entry from before control files were kept: gains DEBIAN/, data files untouched
+test_old_entry_gains_control_files() {
+  setup_fakes
+  local entry; entry=$(lapt::cache_entry_path foo 1.0)
+  mkdir -p "$entry/usr/bin"
+  printf 'already here' > "$entry/usr/bin/foo"
+
+  local rc
+  PATH="$FAKEBIN:$PATH" lapt::cache_ensure foo 1.0 2>/dev/null
+  rc=$?
+  assert_eq "old entry exits 0" "0" "$rc"
+  assert_eq "control files added" "ctl" "$(cat "$entry/DEBIAN/control" 2>/dev/null)"
+  assert_eq "old entry content untouched" "already here" "$(cat "$entry/usr/bin/foo")"
 
   teardown_fakes
 }
@@ -101,6 +119,7 @@ test_file_outside_usr_is_extracted() {
 }
 
 test_already_cached_is_noop
+test_old_entry_gains_control_files
 test_fresh_entry_extracted
 test_file_outside_usr_is_extracted
 if [[ $fail -eq 0 ]]; then echo "OK"; else exit 1; fi

@@ -13,7 +13,7 @@ lapt::cache_referenced() {
 lapt::cache_ensure() {
   local name=$1 version=$2
   local entry; entry=$(lapt::cache_entry_path "$name" "$version")
-  [[ -d $entry ]] && return 0
+  [[ -d $entry/DEBIAN ]] && return 0
 
   local scratch; scratch=$(mktemp -d)
   echo "lapt: fetching ${name} ${version}..." >&2
@@ -22,6 +22,15 @@ lapt::cache_ensure() {
     return 1
   fi
   local debfile; debfile=$(printf '%s\n' "$scratch"/*.deb)
+
+  # Entries from before #20 lack control files (postinst). Add only those: the
+  # data files may be hardlinked into opt/, so the entry can't be replaced.
+  if [[ -d $entry ]]; then
+    local rc=0
+    dpkg -e "$debfile" "$scratch/DEBIAN" && mv "$scratch/DEBIAN" "$entry/DEBIAN" || rc=1
+    rm -rf "$scratch"
+    return $rc
+  fi
 
   local parent tmp
   parent=$(dirname "$entry")
